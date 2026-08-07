@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Breaker partner inbox</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <p class="eyebrow">LOCAL PARTNER CONSOLE</p>
+        <h1>Breaker inbox</h1>
+        <p class="lede">Review requests through the relay. Grants are signed by this CLI and never by the Worker.</p>
+      </header>
+
+      <section class="identity card">
+        <div>
+          <p class="label">Partner identity</p>
+          <code id="identity">Loading…</code>
+        </div>
+        <button id="refresh" class="secondary">Refresh inbox</button>
+      </section>
+
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <p class="label">Requests</p>
+            <h2>Waiting for your decision</h2>
+          </div>
+          <span id="updated" class="muted"></span>
+        </div>
+        <div id="requests" class="requests"><p class="muted">Loading…</p></div>
+      </section>
+
+      <p id="error" class="error" role="alert"></p>
+    </main>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "breaker",
+  "private": true,
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "cf:types": "wrangler types --include-runtime=false",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "d1:migrate:local": "wrangler d1 migrations apply BREAKER_DB --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply BREAKER_DB --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260807.2",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.120.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "breaker-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-07",
+  "d1_databases": [
+    {
+      "binding": "BREAKER_DB",
+      "database_name": "breaker-relay",
+      "database_id": "00000000-0000-0000-0000-000000000000", // replace after `wrangler d1 create`
+      "preview_database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
