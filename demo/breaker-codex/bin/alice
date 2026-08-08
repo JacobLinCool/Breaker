@@ -1,0 +1,3 @@
+#!/bin/sh
+demo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec breaker --home "$demo_dir/state/alice" "$@"

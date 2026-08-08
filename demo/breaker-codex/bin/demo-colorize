@@ -1,0 +1,41 @@
+#!/bin/sh
+
+awk '
+function paint(code, value) {
+    return sprintf("\033[%sm%s\033[0m", code, value)
+}
+{
+    line = $0
+
+    if (line == previous && line ~ /^warning:/) {
+        next
+    }
+    previous = line
+
+    if (line ~ /^BR[A-Z0-9-]+/) {
+        print paint("1;33", line)
+    } else if (line ~ /^Available: 0/) {
+        print paint("1;31", line)
+    } else if (line ~ /^Available:/ || line ~ /^Grant verified\./ || line ~ /^\+[0-9]+ turns available\./) {
+        print paint("1;32", line)
+    } else if (line ~ /UserPromptSubmit.*Blocked/) {
+        print paint("1;31", line)
+    } else if (line ~ /UserPromptSubmit.*Completed/ || line == "This Codex turn is approved.") {
+        print paint("1;32", line)
+    } else if (line ~ /^warning:/) {
+        print paint("2;33", line)
+    } else if (line ~ /^OpenAI Codex/) {
+        print paint("1;36", line)
+    } else if (line ~ /^(Request|Requester|Partner|Reason|Requested turns|Grant round|Signature):/) {
+        print paint("36", line)
+    } else if (line ~ /^bob([[:space:]]|:)/) {
+        print paint("1;34", line)
+    } else if (line == "user") {
+        print paint("1;36", line)
+    } else if (line == "codex") {
+        print paint("1;34", line)
+    } else {
+        print line
+    }
+}
+'

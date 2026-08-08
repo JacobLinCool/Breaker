@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+role=$1
+step=$2
+title=$3
+subtitle=$4
+
+case "$role" in
+    system)
+        accent=36
+        label="BREAKER x CODEX CLI"
+        ;;
+    alice)
+        accent=36
+        label="ALICE / REQUESTER"
+        ;;
+    bob)
+        accent=34
+        label="BOB / PARTNER"
+        ;;
+    success)
+        accent=32
+        label="CHECKPOINT COMPLETE"
+        ;;
+    *)
+        printf 'unknown demo role: %s\n' "$role" >&2
+        exit 2
+        ;;
+esac
+
+printf '\n\033[2m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
+printf '\033[1;%sm%s\033[0m' "$accent" "$label"
+if [ "$step" != "-" ]; then
+    printf '  \033[2mSTEP %s\033[0m' "$step"
+fi
+printf '\n\033[1m%s\033[0m\n' "$title"
+printf '\033[2m%s\033[0m\n\n' "$subtitle"

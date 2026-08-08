@@ -1,0 +1,8 @@
+#!/bin/sh
+
+exec codex \
+    --profile breaker-demo \
+    --dangerously-bypass-hook-trust \
+    exec \
+    --ephemeral \
+    'Reply with exactly: This Codex turn is approved.'

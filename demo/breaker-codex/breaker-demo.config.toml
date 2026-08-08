@@ -1,0 +1,15 @@
+approval_policy = "never"
+sandbox_mode = "read-only"
+
+[mcp_servers.notion]
+enabled = false
+
+[features]
+hooks = true
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "__BREAKER_DEMO_HOOK__"
+timeout = 10
