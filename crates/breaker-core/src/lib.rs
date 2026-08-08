@@ -1,14 +1,27 @@
+mod contacts;
 mod crypto;
 mod error;
 mod policy;
 mod protocol;
 mod store;
 
-pub use crypto::{Identity, PublicKeyText};
+pub use contacts::{Contact, Contacts};
+pub use crypto::{Identity, PublicKeyText, random_secret};
 pub use error::{BreakerError, Result};
-pub use policy::{PendingPolicy, Period, Policy, PolicyState};
-pub use protocol::{Grant, GrantPayload, Request, RequestPayload, RequestSpec};
+pub use policy::{MAX_PARTNERS, PendingPolicy, Period, Policy, PolicyState, PolicyUpdate};
+pub use protocol::{Grant, GrantPayload, MAX_REASON_BYTES, Request, RequestPayload, RequestSpec};
 pub use store::{QuotaStatus, StateStore};
+
+/// Everything the caller may choose when opening a request. Grouped into a struct
+/// so adding a field does not ripple through every call site.
+#[derive(Clone, Debug, Default)]
+pub struct RequestOptions {
+    /// Free text the partner reads before deciding. Empty means none given.
+    pub reason: String,
+    /// Which configured partner to address. `None` is only unambiguous when
+    /// exactly one partner is configured.
+    pub partner: Option<PublicKeyText>,
+}
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -60,21 +73,58 @@ impl Breaker {
         self.store.load_policy_state()
     }
 
-    pub fn set_policy(&self, policy: Policy, now: u64) -> Result<PolicyState> {
+    pub fn set_policy(&self, policy: Policy, now: u64) -> Result<PolicyUpdate> {
         policy.validate()?;
         self.store.activate_pending_policy(now)?;
         let current = self.store.load_policy_state()?;
-        let state = current.schedule(policy, now)?;
-        self.store.save_policy_state(&state)?;
-        Ok(state)
+        let update = current.schedule(policy, now)?;
+        self.store.save_policy_state(&update.state)?;
+        Ok(update)
     }
 
-    pub fn set_partner(&self, partner: PublicKeyText, now: u64) -> Result<PolicyState> {
+    pub fn partners(&self, now: u64) -> Result<Vec<PublicKeyText>> {
+        Ok(self.policy_state(now)?.active.partners)
+    }
+
+    /// The first partner takes effect immediately; every later addition is a
+    /// relaxation and waits out the configured delay.
+    pub fn add_partner(&self, partner: PublicKeyText, now: u64) -> Result<PolicyUpdate> {
         Identity::validate_public_key(&partner)?;
         let state = self.policy_state(now)?;
-        let mut policy = state.active.clone();
-        policy.partner_public_key = Some(partner);
+        // Consecutive partner additions describe one future partner set. Build
+        // on the pending policy when there is one so adding Carol cannot silently
+        // erase Bob while Bob is still waiting out the relaxation delay. Calling
+        // `set_policy` below deliberately restarts the full delay from `now`, so
+        // every newly added partner waits for the configured commitment period.
+        let mut policy = state
+            .pending
+            .map(|pending| pending.policy)
+            .unwrap_or(state.active);
+        if policy.partners.contains(&partner) {
+            return Err(BreakerError::PartnerAlreadyConfigured(partner));
+        }
+        policy.partners.push(partner);
         self.set_policy(policy, now)
+    }
+
+    pub fn remove_partner(&self, needle: &str, now: u64) -> Result<PolicyUpdate> {
+        let mut policy = self.policy_state(now)?.active;
+        let partner = self.resolve_partner(needle, now)?;
+        policy.partners.retain(|existing| existing != &partner);
+        self.set_policy(policy, now)
+    }
+
+    /// Map a nickname or a literal public key onto a configured partner.
+    pub fn resolve_partner(&self, needle: &str, now: u64) -> Result<PublicKeyText> {
+        let partners = self.partners(now)?;
+        if partners.iter().any(|partner| partner == needle) {
+            return Ok(needle.to_owned());
+        }
+        let contacts = self.store.load_contacts()?;
+        match contacts.public_key_for(needle) {
+            Some(key) if partners.iter().any(|partner| partner == key) => Ok(key.to_owned()),
+            _ => Err(BreakerError::UnknownPartner(needle.to_owned())),
+        }
     }
 
     pub fn quota_status(&self, now: u64) -> Result<QuotaStatus> {
@@ -82,13 +132,47 @@ impl Breaker {
         self.store.quota_status(&policy, now)
     }
 
-    pub fn create_request(&self, now: u64) -> Result<Request> {
+    pub fn contacts(&self) -> Result<Contacts> {
+        self.store.load_contacts()
+    }
+
+    pub fn add_contact(&self, nickname: &str, public_key: &str) -> Result<Contacts> {
+        let mut contacts = self.store.load_contacts()?;
+        contacts.upsert(nickname, public_key)?;
+        self.store.save_contacts(&contacts)?;
+        Ok(contacts)
+    }
+
+    pub fn remove_contact(&self, needle: &str) -> Result<Contacts> {
+        let mut contacts = self.store.load_contacts()?;
+        contacts.remove(needle)?;
+        self.store.save_contacts(&contacts)?;
+        Ok(contacts)
+    }
+
+    pub fn create_request(&self, options: RequestOptions, now: u64) -> Result<Request> {
         let identity = self.store.load_identity()?;
         let policy = self.policy_state(now)?.active;
-        let partner = policy
-            .partner_public_key
-            .clone()
-            .ok_or(BreakerError::PartnerNotConfigured)?;
+        let partner = match options.partner {
+            Some(requested) => {
+                if !policy.partners.contains(&requested) {
+                    return Err(BreakerError::UnknownPartner(requested));
+                }
+                requested
+            }
+            // Only unambiguous with exactly one partner. Silently picking a
+            // default would reinstate the single point of failure that having
+            // several partners exists to remove.
+            None => match policy.partners.as_slice() {
+                [] => return Err(BreakerError::PartnerNotConfigured),
+                [only] => only.clone(),
+                several => {
+                    return Err(BreakerError::PartnerSelectionRequired {
+                        count: several.len(),
+                    });
+                }
+            },
+        };
         let status = self.store.quota_status(&policy, now)?;
         if status.available_turns > 0 {
             return Err(BreakerError::QuotaNotExhausted {
@@ -106,6 +190,14 @@ impl Breaker {
         if self.store.pending_request_exists(period_start, now)? {
             return Err(BreakerError::PendingRequestExists);
         }
+        // Re-asking after a denial or a silent partner is deliberately free of
+        // grant rounds, so this budget is what stops it being free of everything.
+        let opened = self.store.requests_in_period(period_start)?;
+        if opened >= policy.max_requests_per_period {
+            return Err(BreakerError::RequestBudgetExhausted {
+                max: policy.max_requests_per_period,
+            });
+        }
 
         let request = Request::create(
             &identity,
@@ -118,19 +210,42 @@ impl Breaker {
                 grant_expiry_secs: policy.grant_expiry_secs,
                 issued_at: now,
                 expires_at: now.saturating_add(policy.request_expiry_secs),
+                reason: options.reason,
             },
-        );
+        )?;
         self.store.record_request(&request, &request.encode()?)?;
         Ok(request)
     }
 
-    pub fn inspect_request(&self, token: &str, now: u64) -> Result<Request> {
+    /// Decode a request token and check the requester's signature, without
+    /// judging expiry. The partner console needs this: it must still *show*
+    /// expired requests, and silently dropping them would itself be behaviour
+    /// the relay could steer.
+    pub fn verify_request(&self, token: &str) -> Result<Request> {
         let request = Request::decode(token)?;
         request.verify()?;
+        Ok(request)
+    }
+
+    pub fn inspect_request(&self, token: &str, now: u64) -> Result<Request> {
+        let request = self.verify_request(token)?;
         if now >= request.payload.expires_at {
             return Err(BreakerError::RequestExpired);
         }
         Ok(request)
+    }
+
+    pub fn replace_inbox_cache(
+        &self,
+        partner: &str,
+        entries: &[(u32, String, String)],
+        now: u64,
+    ) -> Result<()> {
+        self.store.replace_inbox_cache(partner, entries, now)
+    }
+
+    pub fn inbox_cache_entry(&self, partner: &str, position: u32) -> Result<Option<(String, u64)>> {
+        self.store.inbox_cache_entry(partner, position)
     }
 
     pub fn grant_request(&self, token: &str, turns: u32, now: u64) -> Result<Grant> {
@@ -146,14 +261,13 @@ impl Breaker {
             });
         }
 
-        let grant = Grant::create(
+        Grant::create(
             &issuer,
             &request,
             turns,
             now,
             now.saturating_add(request.payload.grant_expiry_secs),
-        );
-        Ok(grant)
+        )
     }
 
     pub fn redeem_grant(&self, token: &str, now: u64) -> Result<Grant> {
@@ -167,13 +281,18 @@ impl Breaker {
         if grant.payload.requester != identity.public_key {
             return Err(BreakerError::WrongRequester);
         }
-        if policy.partner_public_key.as_deref() != Some(grant.payload.issuer.as_str()) {
+        if !policy
+            .partners
+            .iter()
+            .any(|partner| partner == &grant.payload.issuer)
+        {
             return Err(BreakerError::WrongPartner);
         }
         if grant.payload.policy_id != policy.id()? {
             return Err(BreakerError::PolicyMismatch);
         }
-        if grant.payload.period_start != policy.period_start(now) {
+        let period_start = policy.period_start(now);
+        if grant.payload.period_start != period_start {
             return Err(BreakerError::PeriodMismatch);
         }
         let max_turns = policy
@@ -205,7 +324,9 @@ impl Breaker {
             "pending" | "expired" => {}
             _ => return Err(BreakerError::RequestNotEligible),
         }
-
+        // The store checks the open round inside the same immediate transaction
+        // that records the redemption. Keeping that check here would leave a
+        // TOCTOU window in which two processes both observe the same open round.
         self.store.redeem_grant(&grant, &grant.encode()?, now)?;
         Ok(grant)
     }
@@ -227,6 +348,32 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    const T0: u64 = 1_700_000_000;
+
+    /// A requester paired with `partners`, quota already exhausted.
+    fn paired(root: &Path, partners: &[&Identity], schedule: Vec<u32>) -> Breaker {
+        let breaker = Breaker::open(root.join("requester")).expect("open requester");
+        breaker.init(T0).expect("init requester");
+        for partner in partners {
+            breaker
+                .add_partner(partner.public_key.clone(), T0)
+                .expect("add partner");
+        }
+        let mut policy = breaker.policy_state(T0).expect("policy").active;
+        policy.base_turns = 1;
+        policy.max_schedule = schedule;
+        policy.request_expiry_secs = 60;
+        breaker.set_policy(policy, T0).expect("set policy");
+        breaker.consume_turn(T0 + 1).expect("exhaust base quota");
+        breaker
+    }
+
+    fn partner_at(root: &Path, name: &str) -> (Breaker, Identity) {
+        let breaker = Breaker::open(root.join(name)).expect("open partner");
+        let identity = breaker.init(T0).expect("init partner");
+        (breaker, identity)
+    }
+
     #[test]
     fn signed_request_round_trips_and_tampering_fails() {
         let requester = Identity::generate();
@@ -236,17 +383,21 @@ mod tests {
             RequestSpec {
                 partner: partner.public_key.clone(),
                 policy_id: "brpol_test".to_owned(),
-                period_start: 1_700_000_000,
+                period_start: T0,
                 grant_index: 0,
                 max_turns: 20,
                 grant_expiry_secs: 600,
-                issued_at: 1_700_000_001,
-                expires_at: 1_700_000_601,
+                issued_at: T0 + 1,
+                expires_at: T0 + 601,
+                reason: "why I need this".to_owned(),
             },
-        );
+        )
+        .expect("create request");
         let token = request.encode().expect("encode request");
-        let decoded = Request::decode(&token).expect("decode request");
-        decoded.verify().expect("verify request");
+        Request::decode(&token)
+            .expect("decode request")
+            .verify()
+            .expect("verify request");
 
         let mut tampered = token.into_bytes();
         let position = tampered.len() - 2;
@@ -263,79 +414,292 @@ mod tests {
     #[test]
     fn offline_request_grant_redeem_flow_is_replay_safe() {
         let root = tempdir().expect("tempdir");
-        let home_a = root.path().join("a");
-        let home_b = root.path().join("b");
-        let breaker_a = Breaker::open(&home_a).expect("open A");
-        let breaker_b = Breaker::open(&home_b).expect("open B");
-        let identity_a = breaker_a.init(1_700_000_000).expect("init A");
-        let identity_b = breaker_b.init(1_700_000_000).expect("init B");
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
 
-        breaker_a
-            .set_partner(identity_b.public_key, 1_700_000_000)
-            .expect("set partner");
-        let mut policy = breaker_a
-            .policy_state(1_700_000_000)
-            .expect("policy")
-            .active;
-        policy.base_turns = 1;
-        policy.max_schedule = vec![3];
-        breaker_a
-            .set_policy(policy, 1_700_000_000)
-            .expect("set policy");
-        breaker_a
-            .consume_turn(1_700_000_001)
-            .expect("consume base turn");
-
-        let request = breaker_a
-            .create_request(1_700_000_002)
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
             .expect("create request");
-        let grant = breaker_b
-            .grant_request(&request.encode().expect("encode request"), 2, 1_700_000_003)
-            .expect("grant request");
-        breaker_a
-            .redeem_grant(&grant.encode().expect("encode grant"), 1_700_000_004)
-            .expect("redeem grant");
-        let quota = breaker_a
-            .quota_status(1_700_000_005)
-            .expect("quota after redeem");
-        assert_eq!(quota.available_turns, 2);
-
-        let replay = breaker_a.redeem_grant(&grant.encode().expect("encode grant"), 1_700_000_006);
-        assert!(matches!(replay, Err(BreakerError::GrantAlreadyRedeemed)));
-
-        let second_grant = breaker_b
-            .grant_request(&request.encode().expect("encode request"), 2, 1_700_000_007)
-            .expect("issue duplicate grant for replay test");
-        let duplicate_request = breaker_a.redeem_grant(
-            &second_grant.encode().expect("encode second grant"),
-            1_700_000_008,
+        let grant = partner
+            .grant_request(&request.encode().expect("encode"), 2, T0 + 3)
+            .expect("grant");
+        requester
+            .redeem_grant(&grant.encode().expect("encode"), T0 + 4)
+            .expect("redeem");
+        assert_eq!(
+            requester
+                .quota_status(T0 + 5)
+                .expect("status")
+                .available_turns,
+            2
         );
+
         assert!(matches!(
-            duplicate_request,
+            requester.redeem_grant(&grant.encode().expect("encode"), T0 + 6),
             Err(BreakerError::GrantAlreadyRedeemed)
         ));
-        assert_eq!(identity_a.public_key, request.payload.requester);
     }
 
     #[test]
-    fn relaxing_policy_is_delayed_but_initial_partner_is_immediate() {
+    fn a_reason_survives_the_round_trip_to_the_partner() {
         let root = tempdir().expect("tempdir");
-        let breaker = Breaker::open(root.path()).expect("open");
-        let identity = breaker.init(1_700_000_000).expect("init");
-        let partner = Identity::generate();
-        let state = breaker
-            .set_partner(partner.public_key, 1_700_000_000)
-            .expect("initial partner");
-        assert!(state.pending.is_none());
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
 
-        let mut relaxed = state.active;
-        relaxed.base_turns = identity.public_key.len() as u32;
-        relaxed.base_turns += 1;
-        let state = breaker
-            .set_policy(relaxed, 1_700_000_001)
-            .expect("schedule relaxed policy");
-        assert!(state.pending.is_some());
-        assert_eq!(state.active.base_turns, 30);
+        let request = requester
+            .create_request(
+                RequestOptions {
+                    reason: "testing the CBOR arity assumption".to_owned(),
+                    ..RequestOptions::default()
+                },
+                T0 + 2,
+            )
+            .expect("create request");
+        let seen = partner
+            .inspect_request(&request.encode().expect("encode"), T0 + 3)
+            .expect("inspect");
+        assert_eq!(seen.payload.reason, "testing the CBOR arity assumption");
+    }
+
+    #[test]
+    fn two_grants_for_the_same_round_cannot_both_be_redeemed() {
+        // Regression: rounds advance only on redemption, so letting a request
+        // expire unredeemed and asking again used to yield two round-1 grants
+        // that both paid out — 40 turns from a [20, 10] schedule.
+        let root = tempdir().expect("tempdir");
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![20, 10]);
+
+        let first = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("first request");
+        let first_grant = partner
+            .grant_request(&first.encode().expect("encode"), 20, T0 + 3)
+            .expect("first grant");
+
+        // The first request expires unredeemed, so a replacement is allowed.
+        let second = requester
+            .create_request(RequestOptions::default(), T0 + 70)
+            .expect("second request");
+        assert_eq!(second.payload.grant_index, 0, "still the first round");
+        let second_grant = partner
+            .grant_request(&second.encode().expect("encode"), 20, T0 + 71)
+            .expect("second grant");
+
+        requester
+            .redeem_grant(&first_grant.encode().expect("encode"), T0 + 80)
+            .expect("the first grant redeems");
+        assert!(matches!(
+            requester.redeem_grant(&second_grant.encode().expect("encode"), T0 + 81),
+            Err(BreakerError::GrantRoundMismatch { .. })
+        ));
+        assert_eq!(
+            requester
+                .quota_status(T0 + 82)
+                .expect("status")
+                .redeemed_turns,
+            20,
+            "the schedule's first round pays out once"
+        );
+    }
+
+    #[test]
+    fn re_asking_after_silence_is_free_but_not_unlimited() {
+        let root = tempdir().expect("tempdir");
+        let (_partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![20, 10]);
+        let mut policy = requester.policy_state(T0).expect("policy").active;
+        policy.max_requests_per_period = 3;
+        requester.set_policy(policy, T0).expect("tighten budget");
+
+        // Each request expires unanswered; the round never advances, so the ask
+        // stays at full strength — that is what makes switching partners cheap.
+        for index in 0..3 {
+            let request = requester
+                .create_request(RequestOptions::default(), T0 + 2 + index * 70)
+                .expect("request within budget");
+            assert_eq!(request.payload.grant_index, 0);
+            assert_eq!(request.payload.max_turns, 20);
+        }
+        assert!(matches!(
+            requester.create_request(RequestOptions::default(), T0 + 300),
+            Err(BreakerError::RequestBudgetExhausted { max: 3 })
+        ));
+    }
+
+    #[test]
+    fn any_configured_partner_can_unblock_you() {
+        let root = tempdir().expect("tempdir");
+        let (alice, alice_identity) = partner_at(root.path(), "alice");
+        let (_bob, bob_identity) = partner_at(root.path(), "bob");
+        let requester = Breaker::open(root.path().join("requester")).expect("open");
+        requester.init(T0).expect("init");
+        requester
+            .add_partner(alice_identity.public_key.clone(), T0)
+            .expect("first partner is immediate");
+        // A second partner is a relaxation, so it only lands after the delay.
+        let update = requester
+            .add_partner(bob_identity.public_key.clone(), T0)
+            .expect("schedule second partner");
+        assert!(update.state.pending.is_some());
+        let effective = update.state.pending.expect("pending").effective_at;
+
+        let mut policy = requester.policy_state(effective).expect("policy").active;
+        assert_eq!(
+            policy.partners.len(),
+            2,
+            "both partners are live after the delay"
+        );
+        policy.base_turns = 1;
+        policy.max_schedule = vec![5];
+        requester.set_policy(policy, effective).expect("tighten");
+        requester.consume_turn(effective + 1).expect("consume");
+
+        // With several partners the ask must name one.
+        assert!(matches!(
+            requester.create_request(RequestOptions::default(), effective + 2),
+            Err(BreakerError::PartnerSelectionRequired { count: 2 })
+        ));
+        let request = requester
+            .create_request(
+                RequestOptions {
+                    partner: Some(alice_identity.public_key.clone()),
+                    ..RequestOptions::default()
+                },
+                effective + 2,
+            )
+            .expect("addressed request");
+        let grant = alice
+            .grant_request(&request.encode().expect("encode"), 5, effective + 3)
+            .expect("alice grants");
+        requester
+            .redeem_grant(&grant.encode().expect("encode"), effective + 4)
+            .expect("a grant from any configured partner redeems");
+    }
+
+    #[test]
+    fn consecutive_partner_additions_compose_and_restart_the_delay() {
+        let root = tempdir().expect("tempdir");
+        let requester = Breaker::open(root.path().join("requester")).expect("open requester");
+        requester.init(T0).expect("init requester");
+        let alice = Identity::generate().public_key;
+        let bob = Identity::generate().public_key;
+        let carol = Identity::generate().public_key;
+
+        requester
+            .add_partner(alice.clone(), T0)
+            .expect("first partner is immediate");
+        let bob_update = requester
+            .add_partner(bob.clone(), T0 + 10)
+            .expect("second partner is pending");
+        let first_effective_at = bob_update
+            .state
+            .pending
+            .expect("Bob is pending")
+            .effective_at;
+
+        let carol_update = requester
+            .add_partner(carol.clone(), T0 + 20)
+            .expect("third partner composes with the pending addition");
+        let pending = carol_update.state.pending.expect("future partner set");
+        let mut expected_partners = vec![alice.clone(), bob.clone(), carol.clone()];
+        expected_partners.sort_unstable();
+        assert_eq!(pending.policy.partners, expected_partners);
+        assert_eq!(
+            pending.effective_at,
+            T0 + 20 + PolicyState::default().active.policy_relaxation_delay_secs
+        );
+        assert!(pending.effective_at > first_effective_at);
+        assert_eq!(
+            requester.partners(T0 + 20).expect("active partners"),
+            vec![alice],
+            "pending partners must not become active early"
+        );
+        assert!(matches!(
+            requester.add_partner(bob.clone(), T0 + 30),
+            Err(BreakerError::PartnerAlreadyConfigured(existing)) if existing == bob
+        ));
+        let mut active_after_delay = requester
+            .partners(pending.effective_at)
+            .expect("activate the composed partner set");
+        active_after_delay.sort_unstable();
+        assert_eq!(active_after_delay, expected_partners);
+    }
+
+    #[test]
+    fn concurrent_same_round_redemptions_credit_quota_once() {
+        use std::sync::{Arc, Barrier};
+
+        let root = tempdir().expect("tempdir");
+        let requester_home = root.path().join("requester");
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![20, 10]);
+
+        let first = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("first request");
+        let first_grant = partner
+            .grant_request(&first.encode().expect("encode"), 20, T0 + 3)
+            .expect("first grant")
+            .encode()
+            .expect("encode first grant");
+        let second = requester
+            .create_request(RequestOptions::default(), T0 + 70)
+            .expect("replacement request");
+        let second_grant = partner
+            .grant_request(&second.encode().expect("encode"), 20, T0 + 71)
+            .expect("second grant")
+            .encode()
+            .expect("encode second grant");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for token in [first_grant, second_grant] {
+            let contender = Breaker::open(&requester_home).expect("open concurrent requester");
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                contender
+                    .redeem_grant(&token, T0 + 80)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }));
+        }
+
+        let outcomes: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("redemption thread"))
+            .collect();
+        assert_eq!(
+            outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+            1,
+            "exactly one same-round grant may redeem: {outcomes:?}"
+        );
+        assert_eq!(
+            requester
+                .quota_status(T0 + 81)
+                .expect("quota after concurrent redemption")
+                .redeemed_turns,
+            20
+        );
+    }
+
+    #[test]
+    fn a_stranger_cannot_be_addressed_or_redeemed() {
+        let root = tempdir().expect("tempdir");
+        let (_partner, partner_identity) = partner_at(root.path(), "b");
+        let stranger = Identity::generate();
+        let requester = paired(root.path(), &[&partner_identity], vec![5]);
+        assert!(matches!(
+            requester.create_request(
+                RequestOptions {
+                    partner: Some(stranger.public_key.clone()),
+                    ..RequestOptions::default()
+                },
+                T0 + 2
+            ),
+            Err(BreakerError::UnknownPartner(_))
+        ));
     }
 
     #[test]
@@ -343,117 +707,178 @@ mod tests {
         let root = tempdir().expect("tempdir");
         let requester = Identity::generate();
         let configured_partner = Identity::generate();
-        let breaker = Breaker::open(root.path()).expect("open");
-        breaker.init(1_700_000_000).expect("initialize local state");
         let request = Request::create(
             &requester,
             RequestSpec {
                 partner: configured_partner.public_key,
                 policy_id: "brpol_test".to_owned(),
-                period_start: 1_700_000_000,
+                period_start: T0,
                 grant_index: 0,
                 max_turns: 5,
                 grant_expiry_secs: 600,
-                issued_at: 1_700_000_000,
-                expires_at: 1_700_000_600,
+                issued_at: T0,
+                expires_at: T0 + 600,
+                reason: String::new(),
             },
-        );
-        let wrong_home = root.path().join("wrong");
-        let wrong_breaker = Breaker::open(wrong_home).expect("open wrong partner");
-        wrong_breaker
-            .init(1_700_000_000)
-            .expect("initialize wrong partner");
-        let result = wrong_breaker.grant_request(
-            &request.encode().expect("encode request"),
-            1,
-            1_700_000_001,
-        );
-        assert!(matches!(result, Err(BreakerError::WrongPartner)));
+        )
+        .expect("create request");
+        let wrong = Breaker::open(root.path().join("wrong")).expect("open");
+        wrong.init(T0).expect("init");
+        assert!(matches!(
+            wrong.grant_request(&request.encode().expect("encode"), 1, T0 + 1),
+            Err(BreakerError::WrongPartner)
+        ));
     }
 
     #[test]
     fn expired_and_policy_mismatched_grants_are_rejected() {
         let root = tempdir().expect("tempdir");
-        let home_a = root.path().join("a");
-        let home_b = root.path().join("b");
-        let breaker_a = Breaker::open(&home_a).expect("open A");
-        let breaker_b = Breaker::open(&home_b).expect("open B");
-        let identity_b = breaker_b.init(1_700_000_000).expect("init B");
-        breaker_a.init(1_700_000_000).expect("init A");
-        breaker_a
-            .set_partner(identity_b.public_key, 1_700_000_000)
-            .expect("set partner");
-        let mut policy = breaker_a
-            .policy_state(1_700_000_000)
-            .expect("policy")
-            .active;
-        policy.base_turns = 1;
-        policy.max_schedule = vec![3];
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
+        let mut policy = requester.policy_state(T0).expect("policy").active;
         policy.grant_expiry_secs = 1;
-        breaker_a
-            .set_policy(policy, 1_700_000_000)
-            .expect("set policy");
-        breaker_a.consume_turn(1_700_000_001).expect("consume");
-        let request = breaker_a.create_request(1_700_000_002).expect("request");
-        let grant = breaker_b
-            .grant_request(&request.encode().expect("encode request"), 1, 1_700_000_003)
-            .expect("grant");
-        let expired = breaker_a.redeem_grant(&grant.encode().expect("encode grant"), 1_700_000_004);
-        assert!(matches!(expired, Err(BreakerError::GrantExpired)));
+        requester.set_policy(policy, T0).expect("tighten expiry");
 
-        let mut stricter = breaker_a
-            .policy_state(1_700_000_003)
-            .expect("active policy")
-            .active;
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("request");
+        let grant = partner
+            .grant_request(&request.encode().expect("encode"), 1, T0 + 3)
+            .expect("grant");
+        assert!(matches!(
+            requester.redeem_grant(&grant.encode().expect("encode"), T0 + 4),
+            Err(BreakerError::GrantExpired)
+        ));
+
+        let mut stricter = requester.policy_state(T0 + 3).expect("policy").active;
         stricter.max_schedule = vec![2];
-        breaker_a
-            .set_policy(stricter, 1_700_000_003)
-            .expect("tighten policy");
-        let grant = breaker_b
-            .grant_request(&request.encode().expect("encode request"), 1, 1_700_000_003)
-            .expect("grant under old policy");
-        let mismatch = breaker_a.redeem_grant(
-            &grant.encode().expect("encode mismatched grant"),
-            1_700_000_003,
-        );
-        assert!(matches!(mismatch, Err(BreakerError::PolicyMismatch)));
+        requester
+            .set_policy(stricter, T0 + 3)
+            .expect("tighten schedule");
+        let grant = partner
+            .grant_request(&request.encode().expect("encode"), 1, T0 + 3)
+            .expect("grant under the old policy");
+        assert!(matches!(
+            requester.redeem_grant(&grant.encode().expect("encode"), T0 + 3),
+            Err(BreakerError::PolicyMismatch)
+        ));
     }
 
     #[test]
     fn denied_local_request_cannot_be_redeemed_and_can_be_replaced() {
         let root = tempdir().expect("tempdir");
-        let home_a = root.path().join("a");
-        let home_b = root.path().join("b");
-        let breaker_a = Breaker::open(&home_a).expect("open A");
-        let breaker_b = Breaker::open(&home_b).expect("open B");
-        let identity_b = breaker_b.init(1_700_000_000).expect("init B");
-        breaker_a.init(1_700_000_000).expect("init A");
-        breaker_a
-            .set_partner(identity_b.public_key, 1_700_000_000)
-            .expect("set partner");
-        let mut policy = breaker_a
-            .policy_state(1_700_000_000)
-            .expect("policy")
-            .active;
-        policy.base_turns = 1;
-        policy.max_schedule = vec![3];
-        breaker_a
-            .set_policy(policy, 1_700_000_000)
-            .expect("set policy");
-        breaker_a.consume_turn(1_700_000_001).expect("consume");
-        let request = breaker_a.create_request(1_700_000_002).expect("request");
-        let grant = breaker_b
-            .grant_request(&request.encode().expect("encode request"), 1, 1_700_000_003)
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
+
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("request");
+        let grant = partner
+            .grant_request(&request.encode().expect("encode"), 1, T0 + 3)
             .expect("grant");
-        breaker_a
-            .deny_request(&request.encode().expect("encode request"), 1_700_000_003)
-            .expect("deny local request");
+        requester
+            .deny_request(&request.encode().expect("encode"), T0 + 3)
+            .expect("cancel locally");
         assert!(matches!(
-            breaker_a.redeem_grant(&grant.encode().expect("encode grant"), 1_700_000_004),
+            requester.redeem_grant(&grant.encode().expect("encode"), T0 + 4),
             Err(BreakerError::RequestNotEligible)
         ));
-        breaker_a
-            .create_request(1_700_000_005)
-            .expect("replacement request");
+        requester
+            .create_request(RequestOptions::default(), T0 + 5)
+            .expect("a replacement may be opened at once");
+    }
+
+    #[test]
+    fn a_legacy_single_partner_policy_is_migrated_on_read() {
+        let root = tempdir().expect("tempdir");
+        let home = root.path().join("legacy");
+        let breaker = Breaker::open(&home).expect("open");
+        breaker.init(T0).expect("init");
+        let partner = Identity::generate().public_key;
+        // Exactly the shape written before partners became a list.
+        let legacy = format!(
+            "[active]\nversion = 1\nbase_turns = 30\nperiod = \"daily\"\ngrant_step = 5\n\
+             max_schedule = [20, 10, 5]\npartner_public_key = \"{partner}\"\n\
+             request_expiry_secs = 600\ngrant_expiry_secs = 600\n\
+             policy_relaxation_delay_secs = 86400\n"
+        );
+        std::fs::write(home.join("policy.toml"), legacy).expect("write legacy policy");
+
+        let policy = breaker.policy_state(T0).expect("load legacy policy").active;
+        assert_eq!(policy.partners, vec![partner]);
+        assert_eq!(
+            policy.max_requests_per_period, 10,
+            "the new field falls back to its default"
+        );
+    }
+
+    #[test]
+    fn an_inbox_position_keeps_pointing_at_what_was_listed() {
+        // The whole point of caching the listing: a request arriving afterwards
+        // must not shift what `grant 1` means, or the partner approves something
+        // they never read.
+        let root = tempdir().expect("tempdir");
+        let breaker = Breaker::open(root.path()).expect("open");
+        let identity = breaker.init(T0).expect("init");
+        let listed = [
+            (1, "req_first".to_owned(), "BRREQ1-first".to_owned()),
+            (2, "req_second".to_owned(), "BRREQ1-second".to_owned()),
+        ];
+        breaker
+            .replace_inbox_cache(&identity.public_key, &listed, T0)
+            .expect("cache the listing");
+        assert_eq!(
+            breaker
+                .inbox_cache_entry(&identity.public_key, 1)
+                .expect("read cache")
+                .map(|(token, _)| token),
+            Some("BRREQ1-first".to_owned())
+        );
+
+        // Re-listing replaces wholesale rather than merging, so stale positions
+        // cannot linger past a refresh.
+        breaker
+            .replace_inbox_cache(
+                &identity.public_key,
+                &[(1, "req_third".to_owned(), "BRREQ1-third".to_owned())],
+                T0 + 10,
+            )
+            .expect("re-cache");
+        assert_eq!(
+            breaker
+                .inbox_cache_entry(&identity.public_key, 1)
+                .expect("read cache")
+                .map(|(token, _)| token),
+            Some("BRREQ1-third".to_owned())
+        );
+        assert!(
+            breaker
+                .inbox_cache_entry(&identity.public_key, 2)
+                .expect("read cache")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn renaming_a_contact_does_not_invalidate_a_live_request() {
+        let root = tempdir().expect("tempdir");
+        let (partner, partner_identity) = partner_at(root.path(), "b");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
+        requester
+            .add_contact("alice", &partner_identity.public_key)
+            .expect("name the partner");
+
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("request");
+        requester
+            .add_contact("alice-work", &partner_identity.public_key)
+            .expect("rename");
+        let grant = partner
+            .grant_request(&request.encode().expect("encode"), 1, T0 + 3)
+            .expect("grant");
+        requester
+            .redeem_grant(&grant.encode().expect("encode"), T0 + 4)
+            .expect("a rename must not change the policy id");
     }
 }

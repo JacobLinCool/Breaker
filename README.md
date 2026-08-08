@@ -20,7 +20,7 @@ another prompt
 
 That loop is powerful. It can also become difficult to leave.
 
-**Breaker introduces deliberate human checkpoints into coding-agent use.** When your self-defined usage budget runs out, you cannot simply press Continue. Another person—your chosen partner—decides whether the loop should continue, and by how much.
+**Breaker introduces deliberate human checkpoints into coding-agent use.** When your self-defined usage budget runs out, you cannot simply press Continue. Another person—one of the partners you chose in advance—decides whether the loop should continue, and by how much.
 
 > **Break the loop, not the tool.**
 
@@ -72,12 +72,15 @@ For example:
 
 ```text
 Base quota: 30 turns / day
-Partner: Alice
+Partners: Alice, Bob
 
 1st extension: 0-20 turns
 2nd extension: 0-10 turns
 3rd extension: 0-5 turns
 ```
+
+You name more than one partner for the same reason you would give a spare key to
+more than one neighbour: the person you trust most is not always awake.
 
 You use Codex or Claude Code normally.
 
@@ -148,12 +151,11 @@ $ codex
 Breaker: quota exhausted (30 / 30)
 ```
 
-Create a request:
+Create a request, saying what it is for:
 
 ```console
-$ breaker request
+$ breaker request --to alice --reason "rewriting the storage layer to use a WAL"
 
-Request created:
 BRREQ1-7F92...
 ```
 
@@ -162,18 +164,24 @@ Your partner can inspect it from their own CLI:
 ```console
 $ breaker inspect BRREQ1-7F92...
 
-Requester: Jacob
+Request: req_LX7pCDZ-nIcToFtr
+Requester: jacob (brpk_tWg8…SObc)
+Partner: alice (brpk_KpF0…hEBk)
+Policy: brpol_49IV_qDlSuPzT_wu6...
 Grant round: 1
 Maximum grant: 20 turns
 Expires in: 8m 32s
+Reason: rewriting the storage layer to use a WAL
 ```
+
+The reason is covered by the request signature, so nothing between you and your
+partner can alter the sentence they are deciding on.
 
 After whatever conversation you want to have:
 
 ```console
 $ breaker grant BRREQ1-7F92... --turns 5
 
-Grant created:
 BRGRANT1-82KD...
 ```
 
@@ -200,36 +208,38 @@ A policy can control things such as:
 
 * base turn quota
 * reset period
-* partner
+* partners
 * grant increments
 * maximum grant per round
 * number of extension rounds
+* how many times you may ask per period
 * request and grant expiry
 * delay before a restriction can be relaxed
 
-A progressively stricter policy might look like:
+A progressively stricter policy looks like this on disk, in `~/.breaker/policy.toml`:
 
 ```toml
-[quota]
+[active]
+version = 1
 base_turns = 30
 period = "daily"
-
-[grant]
-step = 5
+grant_step = 5
 max_schedule = [20, 10, 5]
-
-[partner]
-public_key = "brpk_..."
-
-[security]
-request_expiry = "10m"
-grant_expiry = "10m"
-policy_relaxation_delay = "24h"
+partners = ["brpk_...", "brpk_..."]
+request_expiry_secs = 600
+grant_expiry_secs = 600
+policy_relaxation_delay_secs = 86400
+max_requests_per_period = 10
 ```
 
-Here, the first request can receive up to 20 additional turns, the second up to 10, and the third up to 5.
+Here, the first grant can be worth up to 20 additional turns, the second up to 10, and the third up to 5.
 
 After that, the loop stays broken until the quota resets.
+
+A round is spent when a grant is *redeemed*, not when you ask. A partner who
+never answers, or who says no, costs you nothing — that is what makes turning to
+somebody else cheap. `max_requests_per_period` is what keeps "ask again" from
+being unlimited.
 
 ### Commitment should survive the moment of temptation
 
@@ -246,8 +256,20 @@ For example:
 ```text
 30 → 20 turns       immediate
 30 → 100 turns      delayed
-change partner      delayed
+add a partner       delayed
+remove a partner    immediate, while at least one remains
+remove the last     delayed
 ```
+
+Removing a partner is immediate on purpose: it is the escape hatch for somebody
+who has lost their key or fallen out with you. Emptying the list is not, because
+otherwise "remove everyone, then add a stranger" would be an instant partner swap
+and the delay would protect nothing.
+
+Consecutive partner additions compose into the same pending future policy. Each
+new addition restarts the full relaxation delay, so every pending partner waits
+until the most recent addition has completed that delay. Other policy edits still
+discard a pending relaxation, and the CLI reports that discard explicitly.
 
 You still control the policy. You just cannot necessarily discard your previous decision at the exact moment it becomes inconvenient.
 
@@ -299,14 +321,19 @@ When A chooses B as a partner:
 * A can verify B's grant.
 * A cannot forge B's approval.
 
-A grant is bound to a specific:
+A request is bound to a specific requester, partner, policy, round, amount,
+expiration time, and **reason**. A grant is bound to a specific:
 
 * requester
 * partner
 * request
 * policy
+* round
 * amount
 * expiration time
+
+Because the reason is inside the request signature, the text a partner reads is
+the text the requester wrote. No transport in between can edit it.
 
 Expired, modified, mismatched, oversized, or replayed grants are rejected.
 
@@ -354,43 +381,80 @@ And sometimes the manual interaction is the point—you actually have to go talk
 
 V1 removes the copy-and-paste friction with a lightweight relay.
 
-A requester can send directly:
+Point `BREAKER_RELAY` at your deployment once, and the whole exchange is four
+commands. A requester sends directly:
 
 ```console
-$ breaker request --send
+$ breaker request --to alice --reason "want to finish the migration shim" --send
 
-Request sent.
+BRREQ1-...
+Request published to https://relay.example.
 ```
 
-The partner can see pending requests:
+The partner sees what is waiting:
 
 ```console
 $ breaker inbox
+
+#1  jacob (brpk_tWg8…SObc)  round 1  up to 20 turns  expires in 8m 32s
+    want to finish the migration shim
 ```
 
-and grant one:
+and grants one by its position in that listing:
 
 ```console
 $ breaker grant 1 --turns 10
+
+BRGRANT1-...
+Grant published to https://relay.example.
 ```
 
-The requester receives it with:
+The requester collects it:
 
 ```console
 $ breaker sync
+
+Redeemed 10 turns for req_wuurTlXFk9c8Njfz.
 ```
+
+A position always means whatever `breaker inbox` last showed you, never whatever
+the relay happens to be serving now. A request arriving between listing and
+granting cannot shift the numbering under your hand.
 
 The relay makes communication easier, but does not change the trust model.
 
 > **The relay transports authorization. It does not possess authorization.**
 
-A compromised relay cannot create a valid partner signature.
+A compromised relay cannot create a valid partner signature, cannot alter a
+reason, and cannot make you approve a request you were not shown: the CLI decodes
+and verifies every field itself and signs only the bytes it displayed.
+
+Reads are authenticated too. Listing an inbox requires a signature from the key
+whose inbox it is, so knowing somebody's public key is not enough to watch how
+often they run out of turns.
+
+**What the relay operator can still see.** Requests reach the relay as signed
+tokens, and a reason travels in the clear inside one. Whoever runs the relay can
+read it. Run your own, or keep sensitive context out of the reason and say it in
+the conversation instead — or use the V0 manual exchange, which involves no
+server at all.
 
 ---
 
 ## V2 — Web approval
 
-V2 adds a web interface for reviewing and approving requests without requiring every partner interaction to happen through the CLI.
+V2 adds a web interface for reviewing and approving requests, hosted by the
+partner's own CLI on loopback:
+
+```console
+$ breaker web
+```
+
+![The Breaker partner console, listing two pending requests with their reasons](docs/assets/partner-inbox.png)
+
+Every field on that page is decoded from the request's own signature by the local
+CLI. The relay's copy of the data is never rendered and never acted on, and the
+private key never reaches the browser.
 
 The underlying flow remains the same:
 
@@ -447,7 +511,10 @@ The separation is deliberate:
 Breaker currently supports the full progression from local enforcement to remote approval:
 
 * CLI-based identities and pairing
+* several partners, any of whom can unblock you
+* local nicknames for public keys
 * configurable turn quotas
+* signed, human-readable reasons on every request
 * variable `0-N` partner grants
 * progressive grant schedules
 * signed requests and grants
@@ -482,17 +549,32 @@ breaker init
 breaker identity
 ```
 
-Pair with someone you trust:
+Pair with two or three people you trust, and name them:
 
 ```console
-breaker partner add <public-key>
+breaker partner add <public-key> --name alice
+breaker partner add <public-key> --name bob
+breaker partner list
 ```
+
+The first partner takes effect immediately. Every later addition is a relaxation
+and waits out `policy_relaxation_delay_secs`, so add everyone while things are
+calm rather than at the moment you are blocked. Nicknames stay on your machine
+and are never sent anywhere. If another addition is already pending, the new
+partner is merged into that pending set and the full delay restarts from the
+latest addition.
 
 Configure your policy:
 
 ```console
 breaker policy show
 breaker policy set ...
+```
+
+If you use the relay, set it once:
+
+```console
+export BREAKER_RELAY=https://your-relay.example
 ```
 
 Enable Breaker for your coding agent:
@@ -511,12 +593,29 @@ breaker status
 When Breaker trips:
 
 ```console
-breaker request
+breaker request --to alice --reason "what I am actually trying to do"
 ```
 
 Your partner reviews the request and decides whether—and how much—to grant.
 
 Then you continue, redirect, or stop.
+
+### If you get stuck
+
+Nobody answering is meant to cost you minutes, not a day. A request expires after
+`request_expiry_secs`, and you can free the slot immediately by cancelling your
+own:
+
+```console
+breaker deny <your own BRREQ1- token>
+breaker request --to bob --reason "..."
+```
+
+That costs no grant round, so the second ask is as strong as the first.
+
+Every file under `~/.breaker` except `state.sqlite` is plain TOML you can read
+and edit, and `--home <dir>` runs against a scratch directory. Breaker is a
+commitment device, not a cage; it should never be the reason you cannot work.
 
 ---
 

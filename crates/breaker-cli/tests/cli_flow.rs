@@ -40,19 +40,70 @@ fn two_homes_complete_the_cli_request_grant_redeem_flow() {
     let key_b = public_key(run(&home_b, &["init"]));
     assert!(key_a.starts_with("brpk_"));
 
-    stdout(run(&home_a, &["partner", "add", &key_b]));
+    stdout(run(&home_a, &["partner", "add", &key_b, "--name", "alice"]));
     stdout(run(&home_a, &["policy", "set", "--base-turns", "1"]));
     stdout(run(&home_a, &["consume"]));
 
-    let request = stdout(run(&home_a, &["request"]));
+    // The nickname resolves to the configured partner.
+    let request = stdout(run(
+        &home_a,
+        &[
+            "request",
+            "--to",
+            "alice",
+            "--reason",
+            "finishing the CBOR layer",
+        ],
+    ));
     assert!(request.starts_with("BRREQ1-"));
-    stdout(run(&home_b, &["inspect", &request]));
+
+    let inspected = stdout(run(&home_b, &["inspect", &request]));
+    assert!(
+        inspected.contains("Reason: finishing the CBOR layer"),
+        "the partner sees the reason: {inspected}"
+    );
+    assert!(inspected.contains("Expires in: "), "{inspected}");
+
     let grant = stdout(run(&home_b, &["grant", &request, "--turns", "5"]));
     assert!(grant.starts_with("BRGRANT1-"));
     stdout(run(&home_a, &["redeem", &grant]));
 
     let status = stdout(run(&home_a, &["status"]));
     assert!(status.contains("Available: 5 turns"), "{status}");
+
+    // The requester names their partner locally; the label never leaves the disk.
+    let partners = stdout(run(&home_a, &["partner", "list"]));
+    assert!(partners.starts_with("alice (brpk_"), "{partners}");
+}
+
+#[test]
+fn an_inbox_position_is_useless_until_an_inbox_has_been_listed() {
+    let root = tempdir().expect("tempdir");
+    stdout(run(root.path(), &["init"]));
+    let output = run(root.path(), &["grant", "1", "--turns", "5"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(
+        stderr.contains("run `breaker inbox` first"),
+        "the error should say how to fix it: {stderr}"
+    );
+}
+
+#[test]
+fn a_second_partner_waits_out_the_relaxation_delay() {
+    let root = tempdir().expect("tempdir");
+    let home = root.path().join("a");
+    stdout(run(&home, &["init"]));
+    let alice = public_key(run(&root.path().join("alice"), &["init"]));
+    let bob = public_key(run(&root.path().join("bob"), &["init"]));
+
+    stdout(run(&home, &["partner", "add", &alice, "--name", "alice"]));
+    assert!(stdout(run(&home, &["partner", "list"])).starts_with("alice ("));
+
+    let scheduled = stdout(run(&home, &["partner", "add", &bob, "--name", "bob"]));
+    assert!(scheduled.contains("Pending policy"), "{scheduled}");
+    let listed = stdout(run(&home, &["partner", "list"]));
+    assert!(!listed.contains(&bob), "bob is not live yet: {listed}");
 }
 
 #[test]

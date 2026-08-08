@@ -31,7 +31,10 @@ dt { font-size: 0.76rem; font-weight: 700; margin-bottom: 4px; text-transform: u
 dd { margin: 0; }
 .controls { justify-content: flex-start; }
 .controls input { border: 1px solid #cfc7ba; border-radius: 8px; font: inherit; padding: 9px; width: 110px; }
+.reason { border-left: 3px solid #ded7ca; color: #3f4753; font-size: 0.95rem; line-height: 1.5; margin: 16px 0 0; padding: 2px 0 2px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reason.muted { border-left-color: #ebe5da; font-style: italic; }
 .muted { color: #7b8087; }
+.small { font-size: 0.82rem; margin: 6px 0 0; }
 .error { color: #9b382c; min-height: 1.5em; margin: 18px 0; }
 .success { color: #496038; font-weight: 700; }
 @media (max-width: 640px) {

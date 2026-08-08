@@ -54,3 +54,6 @@ jobs:
 
       - name: Type-check relay
         run: pnpm run typecheck
+
+      - name: Test relay
+        run: pnpm run test

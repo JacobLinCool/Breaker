@@ -1,13 +1,14 @@
 import {
   decodeSignature,
   encodeRelayDenyMessage,
+  encodeRelayReadMessage,
   ProtocolError,
   validatePublicKey,
   verifyGrantToken,
   verifyRelaySignature,
   verifyRequestToken,
 } from "./protocol";
-import type { GrantPayload, RequestPayload } from "./protocol";
+import type { GrantPayload, RelayReadScope, RequestPayload } from "./protocol";
 
 interface Environment {
   BREAKER_DB: D1Database;
@@ -37,10 +38,21 @@ interface JsonObject {
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_INBOX_SIZE = 50;
+const MAX_READ_SKEW_SECS = 120;
+const TIMESTAMP_PATTERN = /^\d{1,15}$/;
 
 export default {
   async fetch(request: Request, env: Environment): Promise<Response> {
-    if (request.method === "OPTIONS") return corsResponse(null, 204);
+    // No browser ever calls this Worker: the partner's console talks to the local
+    // CLI, which proxies here server-side. So there is no CORS to answer, and
+    // adding an Access-Control-* header would re-open drive-by enumeration of
+    // anybody's request history by any page the victim happens to visit.
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 405,
+        headers: { Allow: "GET, POST", "Cache-Control": "no-store" },
+      });
+    }
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return jsonError("not found", 404);
 
@@ -58,20 +70,24 @@ export default {
 async function routeApi(request: Request, db: D1Database, url: URL): Promise<Response> {
   const segments = url.pathname.split("/").filter(Boolean);
   if (segments.length === 2 && segments[1] === "health" && request.method === "GET") {
-    return jsonResponse({ service: "breaker-relay", protocol: 1 });
+    return jsonResponse({ service: "breaker-relay", protocol: 1, relayApi: 2 });
   }
 
   if (segments.length === 2 && segments[1] === "requests" && request.method === "POST") {
     return await createRequest(request, db);
   }
   if (segments.length === 2 && segments[1] === "inbox" && request.method === "GET") {
-    return await listRequests(db, url.searchParams.get("partner"), "partner");
+    const partner = requiredKey(url, "partner");
+    await authorizeRead(request, "INBOX", partner, [partner]);
+    return await listRequests(db, partner, "partner");
   }
   if (segments.length === 2 && segments[1] === "sync" && request.method === "GET") {
-    return await listRequests(db, url.searchParams.get("requester"), "requester");
+    const requester = requiredKey(url, "requester");
+    await authorizeRead(request, "SYNC", requester, [requester]);
+    return await listRequests(db, requester, "requester");
   }
   if (segments.length === 3 && segments[1] === "requests" && request.method === "GET") {
-    return await getRequest(db, segments[2]);
+    return await getRequest(request, db, segments[2]);
   }
   if (segments.length === 4 && segments[1] === "requests" && request.method === "POST") {
     if (segments[3] === "grant") return await publishGrant(request, db, segments[2]);
@@ -92,9 +108,9 @@ async function createRequest(request: Request, db: D1Database): Promise<Response
     .prepare(
       `INSERT OR IGNORE INTO relay_requests
        (request_id, version, request_token, requester, partner, policy_id, period_start,
-        grant_index, max_turns, grant_expiry_secs, issued_at, expires_at,
+        grant_index, max_turns, grant_expiry_secs, issued_at, expires_at, reason,
         status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     )
     .bind(
       verified.payload.request_id,
@@ -109,6 +125,7 @@ async function createRequest(request: Request, db: D1Database): Promise<Response
       verified.payload.grant_expiry_secs,
       verified.payload.issued_at,
       verified.payload.expires_at,
+      verified.payload.reason,
       now,
       now,
     )
@@ -119,20 +136,65 @@ async function createRequest(request: Request, db: D1Database): Promise<Response
   return jsonResponse(requestView(row), row.status === "pending" ? 201 : 200);
 }
 
+function requiredKey(url: URL, field: "partner" | "requester"): string {
+  const value = url.searchParams.get(field);
+  if (!value) throw new ApiError(`${field} is required`, 400);
+  validatePublicKey(value);
+  return value;
+}
+
+/**
+ * Prove the caller holds the private key for the identity whose data they are
+ * reading. Credentials travel in headers rather than query parameters so they
+ * stay out of request logs — log retention would otherwise stretch the replay
+ * window far past MAX_READ_SKEW_SECS.
+ *
+ * Replay inside the window is structural: ARCHITECTURE.md requires a stateless
+ * Worker, so there is no nonce store. That is why the window is kept tight.
+ */
+async function authorizeRead(
+  request: Request,
+  scope: RelayReadScope,
+  subject: string,
+  keys: string[],
+): Promise<void> {
+  const timestamp = request.headers.get("x-breaker-timestamp");
+  if (!timestamp || !TIMESTAMP_PATTERN.test(timestamp)) {
+    throw new ApiError("X-Breaker-Timestamp must be a Unix timestamp in seconds", 400);
+  }
+  if (Math.abs(unixNow() - Number(timestamp)) > MAX_READ_SKEW_SECS) {
+    throw new ApiError(
+      `X-Breaker-Timestamp is outside the ${MAX_READ_SKEW_SECS}s window; check your system clock`,
+      401,
+    );
+  }
+  const encoded = request.headers.get("x-breaker-signature");
+  if (!encoded) throw new ApiError("X-Breaker-Signature is required", 400);
+  const signature = decodeSignature(encoded);
+  const message = encodeRelayReadMessage(scope, subject, timestamp);
+  for (const key of keys) {
+    if (await verifyRelaySignature(key, message, signature)) return;
+  }
+  throw new ApiError("read signature is invalid", 403);
+}
+
 async function listRequests(
   db: D1Database,
-  key: string | null,
+  key: string,
   owner: "partner" | "requester",
 ): Promise<Response> {
-  if (!key) throw new ApiError(`${owner} is required`, 400);
-  validatePublicKey(key);
+  const column = owner === "partner" ? "partner" : "requester";
   const now = unixNow();
+  // Scoped to the authorized caller: an unscoped sweep would be an unauthenticated
+  // full-table write reachable from a single GET.
   await db
-    .prepare("UPDATE relay_requests SET status = 'expired', updated_at = ? WHERE status = 'pending' AND expires_at <= ?")
-    .bind(now, now)
+    .prepare(
+      `UPDATE relay_requests SET status = 'expired', updated_at = ?
+       WHERE status = 'pending' AND expires_at <= ? AND ${column} = ?`,
+    )
+    .bind(now, now, key)
     .run();
 
-  const column = owner === "partner" ? "partner" : "requester";
   const rows = await db
     .prepare(
       `SELECT r.*, g.grant_token
@@ -147,9 +209,10 @@ async function listRequests(
   return jsonResponse({ requests: rows.results.map(requestView) });
 }
 
-async function getRequest(db: D1Database, requestId: string): Promise<Response> {
+async function getRequest(request: Request, db: D1Database, requestId: string): Promise<Response> {
   const row = await findRequest(db, requestId);
   if (!row) throw new ApiError("request not found", 404);
+  await authorizeRead(request, "REQUEST", requestId, [row.partner, row.requester]);
   return jsonResponse(requestView(row));
 }
 
@@ -278,6 +341,7 @@ function requestView(row: RequestRow): RequestView {
       grant_expiry_secs: row.grant_expiry_secs,
       issued_at: row.issued_at,
       expires_at: row.expires_at,
+      reason: row.reason ?? "",
     },
     ...(row.grant_token ? { grantToken: row.grant_token } : {}),
   };
@@ -307,20 +371,26 @@ function stringField(body: JsonObject, field: string): string {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return corsResponse(JSON.stringify(body), status, "application/json; charset=utf-8");
+  return secureResponse(JSON.stringify(body), status, "application/json; charset=utf-8");
 }
 
 function jsonError(message: string, status: number): Response {
   return jsonResponse({ error: message }, status);
 }
 
-function corsResponse(body: BodyInit | null, status = 200, contentType = "application/json; charset=utf-8"): Response {
+/**
+ * Deliberately carries no Access-Control-* header. Every real client reaches this
+ * Worker from a CLI, not a browser, so permissive CORS would buy nothing and would
+ * hand any page the victim visits a read of their request history.
+ */
+function secureResponse(
+  body: BodyInit | null,
+  status = 200,
+  contentType = "application/json; charset=utf-8",
+): Response {
   return new Response(body, {
     status,
     headers: {
-      "Access-Control-Allow-Headers": "content-type",
-      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store",
       "Content-Type": contentType,
       "X-Content-Type-Options": "nosniff",

@@ -22,12 +22,40 @@ pub enum BreakerError {
     CborDecode(String),
     #[error("invalid token: {0}")]
     InvalidToken(String),
+    #[error("text field `{field}` is empty or exceeds {max} bytes")]
+    InvalidTextField { field: &'static str, max: usize },
+    #[error("reason exceeds the maximum of {max} bytes")]
+    ReasonTooLong { max: usize },
+    #[error("reason contains disallowed control or bidi characters")]
+    InvalidReason,
     #[error("invalid public key: {0}")]
     InvalidPublicKey(String),
     #[error("identity has not been initialized; run `breaker init`")]
     NotInitialized,
-    #[error("partner public key is not configured")]
+    #[error("no partner is configured; run `breaker partner add <public-key>`")]
     PartnerNotConfigured,
+    #[error("{count} partners are configured; choose one with `--to <nickname-or-key>`")]
+    PartnerSelectionRequired { count: usize },
+    #[error("`{0}` is already a configured partner")]
+    PartnerAlreadyConfigured(String),
+    #[error("a policy may configure at most {max} partners")]
+    TooManyPartners { max: usize },
+    #[error("grant is for round {round}, but round {expected} is the one now open")]
+    GrantRoundMismatch { round: u32, expected: u32 },
+    #[error("this period's limit of {max} request(s) has been reached")]
+    RequestBudgetExhausted { max: u32 },
+    #[error("`{0}` is not a configured partner")]
+    UnknownPartner(String),
+    #[error("`{0}` is not a known contact")]
+    UnknownContact(String),
+    #[error("no request at inbox position {0}; run `breaker inbox` first")]
+    InboxPositionNotFound(u32),
+    #[error(
+        "`{0}` is not a usable nickname; use 1-64 printable characters, no surrounding whitespace, and no brpk_ prefix"
+    )]
+    InvalidNickname(String),
+    #[error("the nickname `{0}` already refers to a different public key")]
+    NicknameInUse(String),
     #[error("quota is not exhausted; {remaining} turn(s) remain")]
     QuotaNotExhausted { remaining: u32 },
     #[error("quota is exhausted; redeem a valid grant before consuming another turn")]

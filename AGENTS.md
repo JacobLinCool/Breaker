@@ -16,6 +16,8 @@ This is the agent entrypoint for Breaker. Use the reading path below to find the
 ## Working Rules
 
 - Keep each fact in its owning document; link to it instead of copying it.
-- The Rust V0 surface is in `crates/`; use `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before handoff.
+- The Rust V0 surface is in `crates/`; use `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before handoff. The relay has its own gates: `pnpm typecheck` and `pnpm test`.
 - Keep the serverless relay limited to data exchange; keep V2 web signing inside the CLI and separate from the offline authorization flow.
+- Treat everything the relay says as untrusted. Decode and verify tokens locally, render only verified fields, and sign only bytes that were displayed.
+- The wire format is implemented twice. Anything touching payload arity, field order, version gates, or a `BRRELAY1-*` literal must go through `tests/vectors/protocol.json`, which is the only thing holding the two implementations in agreement.
 - Update the owning document when behavior, boundaries, or engineering constraints change.

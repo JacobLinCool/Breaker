@@ -1,4 +1,5 @@
-use crate::crypto::Identity;
+use crate::contacts::Contacts;
+use crate::crypto::{Identity, write_private_file};
 use crate::error::{BreakerError, Result};
 use crate::policy::{Policy, PolicyState};
 use crate::protocol::{Grant, Request};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const IDENTITY_FILE: &str = "identity.toml";
 const POLICY_FILE: &str = "policy.toml";
+const CONTACTS_FILE: &str = "contacts.toml";
 const DATABASE_FILE: &str = "state.sqlite";
 
 pub struct StateStore {
@@ -71,6 +73,14 @@ impl StateStore {
             );
             CREATE UNIQUE INDEX IF NOT EXISTS redeemed_grant_per_request
                 ON grants(request_id) WHERE redeemed_at IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS inbox_cache (
+                partner TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                request_id TEXT NOT NULL,
+                token TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL,
+                PRIMARY KEY (partner, position)
+            );
             ",
         )?;
         Ok(store)
@@ -100,7 +110,9 @@ impl StateStore {
                 BreakerError::Io(error)
             }
         })?;
-        let state: PolicyState = toml::from_str(&content)?;
+        let mut document: toml::Value = toml::from_str(&content)?;
+        migrate_policy_document(&mut document);
+        let state: PolicyState = document.try_into()?;
         state.active.validate()?;
         if let Some(pending) = &state.pending {
             pending.policy.validate()?;
@@ -114,10 +126,15 @@ impl StateStore {
             pending.policy.validate()?;
         }
         let content = toml::to_string_pretty(state)?;
-        let temp = self.home.join("policy.toml.tmp");
-        fs::write(&temp, content)?;
-        fs::rename(temp, self.home.join(POLICY_FILE))?;
-        Ok(())
+        write_private_file(&self.home.join(POLICY_FILE), content.as_bytes())
+    }
+
+    pub fn load_contacts(&self) -> Result<Contacts> {
+        Contacts::load(&self.home.join(CONTACTS_FILE))
+    }
+
+    pub fn save_contacts(&self, contacts: &Contacts) -> Result<()> {
+        contacts.save(&self.home.join(CONTACTS_FILE))
     }
 
     pub fn activate_pending_policy(&self, now: u64) -> Result<()> {
@@ -200,6 +217,17 @@ impl StateStore {
         )?;
         transaction.commit()?;
         self.quota_status(policy, now)
+    }
+
+    /// Every request opened this period, whatever became of it.
+    pub fn requests_in_period(&self, period_start: u64) -> Result<u32> {
+        let connection = self.connection()?;
+        let count = connection.query_row(
+            "SELECT COUNT(*) FROM requests WHERE period_start = ?1",
+            params![period_start],
+            |row| row.get::<_, u64>(0),
+        )?;
+        u32::try_from(count).map_err(|_| BreakerError::InvalidToken("too many requests".to_owned()))
     }
 
     pub fn next_grant_index(&self, period_start: u64) -> Result<u32> {
@@ -308,6 +336,23 @@ impl StateStore {
         if existing.is_some() {
             return Err(BreakerError::GrantAlreadyRedeemed);
         }
+        // Rounds advance only on redemption. This read must share the immediate
+        // transaction with the insert: otherwise two processes can both observe
+        // round N before either records its grant, then redeem two different
+        // requests at the same schedule position.
+        let expected_index = transaction.query_row(
+            "SELECT COUNT(*) FROM grants WHERE period_start = ?1 AND redeemed_at IS NOT NULL",
+            params![payload.period_start],
+            |row| row.get::<_, u64>(0),
+        )?;
+        let expected_index = u32::try_from(expected_index)
+            .map_err(|_| BreakerError::InvalidToken("too many grants".to_owned()))?;
+        if payload.grant_index != expected_index {
+            return Err(BreakerError::GrantRoundMismatch {
+                round: payload.grant_index + 1,
+                expected: expected_index + 1,
+            });
+        }
         transaction.execute(
             "INSERT INTO grants(
                 grant_id, request_id, token, requester, issuer, policy_id,
@@ -336,8 +381,72 @@ impl StateStore {
         Ok(())
     }
 
+    /// Replace the numbered snapshot that `breaker inbox` printed.
+    ///
+    /// Positions are resolved from this snapshot and never from a fresh fetch:
+    /// a request arriving between listing and granting would otherwise shift the
+    /// numbers and the partner would approve something they never read.
+    pub fn replace_inbox_cache(
+        &self,
+        partner: &str,
+        entries: &[(u32, String, String)],
+        now: u64,
+    ) -> Result<()> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "DELETE FROM inbox_cache WHERE partner = ?1",
+            params![partner],
+        )?;
+        for (position, request_id, token) in entries {
+            transaction.execute(
+                "INSERT INTO inbox_cache(partner, position, request_id, token, fetched_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![partner, position, request_id, token, now],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The cached token for a listed position, with the time it was fetched.
+    pub fn inbox_cache_entry(&self, partner: &str, position: u32) -> Result<Option<(String, u64)>> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT token, fetched_at FROM inbox_cache WHERE partner = ?1 AND position = ?2",
+                params![partner, position],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+            )
+            .optional()?)
+    }
+
     fn connection(&self) -> Result<Connection> {
         Ok(Connection::open(self.home.join(DATABASE_FILE))?)
+    }
+}
+
+/// Rewrite the single-partner shape onto the multi-partner one.
+///
+/// This has to exist rather than leaning on `#[serde(default)]`: without it an
+/// existing `policy.toml` loads cleanly with *zero* partners, and the user is
+/// hard-blocked by a `PartnerNotConfigured` that names nothing they did.
+/// The read stays side-effect-free; the new shape lands on the next write.
+fn migrate_policy_document(document: &mut toml::Value) {
+    for path in [&["active"][..], &["pending", "policy"][..]] {
+        let mut cursor = Some(&mut *document);
+        for key in path {
+            cursor = cursor.and_then(|value| value.get_mut(*key));
+        }
+        let Some(table) = cursor.and_then(toml::Value::as_table_mut) else {
+            continue;
+        };
+        let Some(toml::Value::String(partner)) = table.remove("partner_public_key") else {
+            continue;
+        };
+        table
+            .entry("partners".to_owned())
+            .or_insert_with(|| toml::Value::Array(vec![toml::Value::String(partner)]));
     }
 }
 

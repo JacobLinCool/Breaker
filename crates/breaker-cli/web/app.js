@@ -1,3 +1,11 @@
+// Everything here is built with createElement + textContent rather than
+// innerHTML. Request data reaches this page from a relay that is not trusted,
+// and an injected script would run in this origin — where the session token
+// lives. Interpolating any of it into markup would hand a hostile relay the
+// ability to sign grants as the partner.
+
+const SESSION = document.querySelector('meta[name="breaker-session"]').content;
+
 const identityElement = document.querySelector("#identity");
 const requestsElement = document.querySelector("#requests");
 const updatedElement = document.querySelector("#updated");
@@ -5,12 +13,21 @@ const errorElement = document.querySelector("#error");
 
 document.querySelector("#refresh").addEventListener("click", () => refresh());
 
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    cache: "no-store",
+    headers: { ...(options.headers ?? {}), "X-Breaker-Session": SESSION },
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? "Request failed");
+  return body;
+}
+
 async function refresh() {
   errorElement.textContent = "";
   try {
-    const response = await fetch("/api/state", { cache: "no-store" });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? "Could not load inbox");
+    const body = await api("/api/state");
     identityElement.textContent = body.identity;
     renderRequests(body.requests);
     updatedElement.textContent = `Updated ${new Date().toLocaleTimeString()}`;
@@ -21,85 +38,121 @@ async function refresh() {
 
 function renderRequests(requests) {
   if (requests.length === 0) {
-    requestsElement.innerHTML = '<p class="muted">No requests in the relay.</p>';
+    const empty = element("p", "muted", "No requests in the relay.");
+    requestsElement.replaceChildren(empty);
     return;
   }
   requestsElement.replaceChildren(...requests.map(renderRequest));
 }
 
 function renderRequest(request) {
-  const card = document.createElement("article");
-  card.className = "request";
-  const payload = request.payload;
-  const expires = new Date(payload.expires_at * 1000).toLocaleString();
-  card.innerHTML = `
-    <div class="request-top">
-      <div>
-        <p class="label">${escapeHtml(request.status)}</p>
-        <h3>Grant round ${payload.grant_index + 1}</h3>
-      </div>
-      <span class="turns">up to ${payload.max_turns} turns</span>
-    </div>
-    <dl>
-      <div><dt>Requester</dt><dd><code>${escapeHtml(payload.requester)}</code></dd></div>
-      <div><dt>Expires</dt><dd>${escapeHtml(expires)}</dd></div>
-      <div><dt>Policy</dt><dd><code>${escapeHtml(payload.policy_id)}</code></dd></div>
-    </dl>
-  `;
-  if (request.status === "pending") {
-    const controls = document.createElement("div");
-    controls.className = "controls";
-    const turns = document.createElement("input");
-    turns.type = "number";
-    turns.min = "1";
-    turns.max = String(payload.max_turns);
-    turns.value = String(Math.min(payload.max_turns, 5));
-    turns.setAttribute("aria-label", "Turns to grant");
-    const grant = button("Grant", "primary", () => act(`/api/requests/${request.id}/grant`, { turns: Number(turns.value) }));
-    const deny = button("Deny", "danger", () => act(`/api/requests/${request.id}/deny`, null));
-    controls.append(turns, grant, deny);
-    card.append(controls);
-  } else if (request.grantToken) {
-    const status = document.createElement("p");
-    status.className = "success";
-    status.textContent = "Grant is available for sync.";
-    card.append(status);
+  const card = element("article", "request");
+
+  const top = element("div", "request-top");
+  const heading = element("div");
+  heading.append(
+    element("p", "label", statusLabel(request)),
+    element("h3", null, `Grant round ${request.grantRound}`),
+  );
+  top.append(heading, element("span", "turns", `up to ${request.maxTurns} turns`));
+  card.append(top);
+
+  const reason = element(
+    "blockquote",
+    request.reason ? "reason" : "reason muted",
+    request.reason || "No reason given.",
+  );
+  // The reason is attacker-influenced free text, so let the browser decide its
+  // base direction rather than letting the string dictate the surrounding layout.
+  reason.setAttribute("dir", "auto");
+  card.append(reason);
+
+  card.append(
+    definitions([
+      ["Requester", request.requesterLabel, true],
+      ["Expires", new Date(request.expiresAt * 1000).toLocaleString(), false],
+      ["Policy", request.policyId, true],
+    ]),
+  );
+
+  if (request.actionable) {
+    card.append(controls(request));
+  } else if (request.grantedTurns !== null && request.grantedTurns !== undefined) {
+    card.append(element("p", "success", `Granted ${request.grantedTurns} turns.`));
+  }
+
+  // The relay's own label is shown only when it disagrees with what we verified.
+  if (request.relayStatus !== request.state) {
+    card.append(
+      element("p", "muted small", `The relay reports this as "${request.relayStatus}".`),
+    );
   }
   return card;
+}
+
+function statusLabel(request) {
+  return request.state;
+}
+
+function definitions(rows) {
+  const list = element("dl");
+  for (const [term, value, monospace] of rows) {
+    const row = element("div");
+    const definition = element("dd");
+    definition.append(monospace ? element("code", null, value) : document.createTextNode(value));
+    row.append(element("dt", null, term), definition);
+    list.append(row);
+  }
+  return list;
+}
+
+function controls(request) {
+  const wrapper = element("div", "controls");
+  const turns = document.createElement("input");
+  turns.type = "number";
+  turns.min = "1";
+  // Clamped to the verified maximum, not to anything the relay claimed.
+  turns.max = String(request.maxTurns);
+  turns.value = String(Math.min(request.maxTurns, 5));
+  turns.setAttribute("aria-label", "Turns to grant");
+
+  const grant = button("Grant", "primary", () =>
+    act(`/api/requests/${encodeURIComponent(request.id)}/grant`, {
+      turns: Number(turns.value),
+    }),
+  );
+  const deny = button("Deny", "danger", () =>
+    act(`/api/requests/${encodeURIComponent(request.id)}/deny`, null),
+  );
+  wrapper.append(turns, grant, deny);
+  return wrapper;
 }
 
 async function act(path, body) {
   errorElement.textContent = "";
   try {
-    const response = await fetch(path, {
+    await api(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : "{}",
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error ?? "Action failed");
     await refresh();
   } catch (error) {
     errorElement.textContent = error.message;
   }
 }
 
-function button(label, className, onClick) {
-  const element = document.createElement("button");
-  element.className = className;
-  element.textContent = label;
-  element.addEventListener("click", onClick);
-  return element;
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
-function escapeHtml(value) {
-  return String(value).replace(/[&<>'"]/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "'": "&#39;",
-    '"': "&quot;",
-  })[character]);
+function button(label, className, onClick) {
+  const node = element("button", className, label);
+  node.addEventListener("click", onClick);
+  return node;
 }
 
 refresh();

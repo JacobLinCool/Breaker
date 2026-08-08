@@ -35,6 +35,16 @@ impl Identity {
         }
     }
 
+    /// Deterministic identity, used to pin cross-implementation protocol vectors.
+    #[cfg(test)]
+    pub(crate) fn from_secret(secret: [u8; 32]) -> Self {
+        let signing_key = SigningKey::from_bytes(&secret);
+        Self {
+            public_key: encode_public_key(&signing_key.verifying_key()),
+            signing_key,
+        }
+    }
+
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.signing_key.sign(message).to_bytes()
     }
@@ -132,7 +142,19 @@ pub(crate) fn random_id(prefix: &str) -> String {
     format!("{prefix}{}", encode_bytes(bytes))
 }
 
-fn write_private_file(path: &Path, content: &[u8]) -> Result<()> {
+/// 256 bits of URL- and HTML-attribute-safe randomness. Used for the local
+/// console's per-process session token; the restricted alphabet is relied upon
+/// when the token is substituted into the served HTML.
+pub fn random_secret(prefix: &str) -> String {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).expect("OS randomness is unavailable");
+    format!("{prefix}{}", encode_bytes(bytes))
+}
+
+/// Atomic, owner-only write: temp file with `0600`, fsync, then rename. Every
+/// file under the Breaker home goes through this — `RELIABILITY.md` requires
+/// that an interrupted write cannot corrupt state.
+pub(crate) fn write_private_file(path: &Path, content: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

@@ -55,6 +55,9 @@ jobs:
       - name: Type-check relay
         run: pnpm run typecheck
 
+      - name: Test relay
+        run: pnpm run test
+
   build:
     name: Build ${{ matrix.target }}
     needs: verify-version

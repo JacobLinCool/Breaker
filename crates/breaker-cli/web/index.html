@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Substituted once at startup by the CLI. Only a response that already
+         passed the Host check can carry it, which is what keeps a rebound
+         origin from simply reading the token out of this page. -->
+    <meta name="breaker-session" content="__BREAKER_SESSION__" />
     <title>Breaker partner inbox</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -18,6 +22,9 @@
         <div>
           <p class="label">Partner identity</p>
           <code id="identity">Loading…</code>
+          <p class="muted small">
+            Every field below is decoded from the request's own signature, not from the relay.
+          </p>
         </div>
         <button id="refresh" class="secondary">Refresh inbox</button>
       </section>

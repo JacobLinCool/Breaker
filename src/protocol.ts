@@ -3,6 +3,16 @@ const GRANT_PREFIX = "BRGRANT1-";
 const PUBLIC_KEY_PREFIX = "brpk_";
 const SIGNATURE_LENGTH = 64;
 const MAX_TEXT_LENGTH = 4096;
+const MAX_REASON_BYTES = 4096;
+const REQUEST_ARITY_V1 = 11;
+const REQUEST_ARITY_V2 = 12;
+const GRANT_ARITY = 11;
+
+/// Control characters and Unicode bidi overrides. A reason is read by a human who
+/// decides on it, so text that can render differently from what was signed — a
+/// right-to-left override, a carriage return that overwrites the line above — is
+/// an attack on that decision, not a formatting nuisance. Tab and newline stay.
+const DISALLOWED_TEXT = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -19,6 +29,7 @@ export interface RequestPayload {
   grant_expiry_secs: number;
   issued_at: number;
   expires_at: number;
+  reason: string;
 }
 
 export interface GrantPayload {
@@ -35,22 +46,35 @@ export interface GrantPayload {
   expires_at: number;
 }
 
+export type RelayReadScope = "INBOX" | "SYNC" | "REQUEST";
+
 interface DecodedToken<T> {
   payload: T;
   payloadBytes: Uint8Array;
   signature: Uint8Array;
 }
 
-export function encodeGrantToken(payload: GrantPayload, signature: Uint8Array): string {
-  if (signature.length !== SIGNATURE_LENGTH) {
-    throw new Error("Ed25519 signatures must contain 64 bytes");
-  }
-  const payloadBytes = encodeGrantPayload(payload);
-  return `${GRANT_PREFIX}${bytesToBase64Url(concat(payloadBytes, signature))}`;
+interface CborValue {
+  major: number;
+  number: number;
+  text: string;
 }
 
 export function encodeRelayDenyMessage(requestId: string): Uint8Array {
   return textEncoder.encode(`BRRELAY1-DENY:${requestId}`);
+}
+
+/**
+ * Message signed by a reader to prove they own the identity whose data they are
+ * asking for. `timestamp` is the raw query/header text, never a re-serialized
+ * number: `007` and `7` must not be two encodings of one message.
+ */
+export function encodeRelayReadMessage(
+  scope: RelayReadScope,
+  subject: string,
+  timestamp: string,
+): Uint8Array {
+  return textEncoder.encode(`BRRELAY1-${scope}:${subject}:${timestamp}`);
 }
 
 export async function verifyRequestToken(token: string): Promise<DecodedToken<RequestPayload>> {
@@ -101,23 +125,36 @@ export class ProtocolError extends Error {
 function decodeRequestToken(token: string): DecodedToken<RequestPayload> {
   const decoded = decodeToken(token, REQUEST_PREFIX);
   const reader = new CborReader(decoded.payloadBytes);
-  const values = reader.readArray(11);
+  const count = reader.readArrayHeader();
+  if (count !== REQUEST_ARITY_V1 && count !== REQUEST_ARITY_V2) {
+    throw new ProtocolError(
+      `request payload must contain ${REQUEST_ARITY_V1} or ${REQUEST_ARITY_V2} CBOR elements`,
+    );
+  }
+  const values = reader.readValues(count);
   reader.assertDone();
   const payload: RequestPayload = {
-    version: values[0].number,
-    request_id: values[1].text,
-    requester: values[2].text,
-    partner: values[3].text,
-    policy_id: values[4].text,
-    period_start: values[5].number,
-    grant_index: values[6].number,
-    max_turns: values[7].number,
-    grant_expiry_secs: values[8].number,
-    issued_at: values[9].number,
-    expires_at: values[10].number,
+    version: uint(values, 0),
+    request_id: text(values, 1),
+    requester: text(values, 2),
+    partner: text(values, 3),
+    policy_id: text(values, 4),
+    period_start: uint(values, 5),
+    grant_index: uint(values, 6),
+    max_turns: uint(values, 7),
+    grant_expiry_secs: uint(values, 8),
+    issued_at: uint(values, 9),
+    expires_at: uint(values, 10),
+    reason: count === REQUEST_ARITY_V2 ? text(values, 11) : "",
   };
-  if (payload.version !== 1) {
-    throw new ProtocolError(`unsupported request version ${payload.version}`);
+  // Pin version to arity in both directions. Without this, a 12-element payload
+  // claiming version 1 would be re-encoded as 11 elements by the Rust side and
+  // fail with an opaque signature error instead of a clear protocol error.
+  const expected = count === REQUEST_ARITY_V2 ? 2 : 1;
+  if (payload.version !== expected) {
+    throw new ProtocolError(
+      `request version ${payload.version} does not match its ${count}-element payload`,
+    );
   }
   return { ...decoded, payload };
 }
@@ -125,20 +162,20 @@ function decodeRequestToken(token: string): DecodedToken<RequestPayload> {
 function decodeGrantToken(token: string): DecodedToken<GrantPayload> {
   const decoded = decodeToken(token, GRANT_PREFIX);
   const reader = new CborReader(decoded.payloadBytes);
-  const values = reader.readArray(11);
+  const values = reader.readArray(GRANT_ARITY);
   reader.assertDone();
   const payload: GrantPayload = {
-    version: values[0].number,
-    grant_id: values[1].text,
-    request_id: values[2].text,
-    requester: values[3].text,
-    issuer: values[4].text,
-    policy_id: values[5].text,
-    period_start: values[6].number,
-    grant_index: values[7].number,
-    turns: values[8].number,
-    issued_at: values[9].number,
-    expires_at: values[10].number,
+    version: uint(values, 0),
+    grant_id: text(values, 1),
+    request_id: text(values, 2),
+    requester: text(values, 3),
+    issuer: text(values, 4),
+    policy_id: text(values, 5),
+    period_start: uint(values, 6),
+    grant_index: uint(values, 7),
+    turns: uint(values, 8),
+    issued_at: uint(values, 9),
+    expires_at: uint(values, 10),
   };
   if (payload.version !== 1) {
     throw new ProtocolError(`unsupported grant version ${payload.version}`);
@@ -150,6 +187,7 @@ function validateRequestPayload(payload: RequestPayload): void {
   validateTextFields(payload.request_id, payload.requester, payload.partner, payload.policy_id);
   decodePublicKey(payload.requester);
   decodePublicKey(payload.partner);
+  validateReason(payload.reason);
   validateUnsigned(payload.period_start, "period_start");
   validateUnsigned(payload.grant_index, "grant_index");
   validatePositive(payload.max_turns, "max_turns");
@@ -183,9 +221,22 @@ function validateGrantPayload(payload: GrantPayload): void {
 
 function validateTextFields(...values: string[]): void {
   for (const value of values) {
-    if (!value || value.length > MAX_TEXT_LENGTH) {
+    if (!value || textEncoder.encode(value).length > MAX_TEXT_LENGTH) {
       throw new ProtocolError("text field is empty or too long");
     }
+  }
+}
+
+/** Unlike every other text field, a reason may be empty — it is optional context. */
+function validateReason(reason: string): void {
+  if (typeof reason !== "string") {
+    throw new ProtocolError("reason must be a text field");
+  }
+  if (textEncoder.encode(reason).length > MAX_REASON_BYTES) {
+    throw new ProtocolError(`reason must not exceed ${MAX_REASON_BYTES} bytes`);
+  }
+  if (DISALLOWED_TEXT.test(reason)) {
+    throw new ProtocolError("reason contains disallowed control or bidi characters");
   }
 }
 
@@ -202,6 +253,22 @@ function validatePositive(value: number, field: string): void {
   }
 }
 
+function uint(values: CborValue[], index: number): number {
+  const value = values[index];
+  if (value.major !== 0) {
+    throw new ProtocolError(`CBOR element ${index} must be an unsigned integer`);
+  }
+  return value.number;
+}
+
+function text(values: CborValue[], index: number): string {
+  const value = values[index];
+  if (value.major !== 3) {
+    throw new ProtocolError(`CBOR element ${index} must be a text string`);
+  }
+  return value.text;
+}
+
 function decodeToken(token: string, prefix: string): Omit<DecodedToken<never>, "payload"> {
   if (token.length > 32_768 || !token.startsWith(prefix)) {
     throw new ProtocolError(`expected ${prefix} token`);
@@ -214,22 +281,6 @@ function decodeToken(token: string, prefix: string): Omit<DecodedToken<never>, "
     payloadBytes: bytes.slice(0, -SIGNATURE_LENGTH),
     signature: bytes.slice(-SIGNATURE_LENGTH),
   };
-}
-
-function encodeGrantPayload(payload: GrantPayload): Uint8Array {
-  return encodeCborArray([
-    payload.version,
-    payload.grant_id,
-    payload.request_id,
-    payload.requester,
-    payload.issuer,
-    payload.policy_id,
-    payload.period_start,
-    payload.grant_index,
-    payload.turns,
-    payload.issued_at,
-    payload.expires_at,
-  ]);
 }
 
 async function verifyEd25519(
@@ -273,61 +324,32 @@ function decodePublicKey(publicKey: string): Uint8Array {
   return bytes;
 }
 
-function encodeCborArray(values: Array<number | string>): Uint8Array {
-  const chunks: Uint8Array[] = [Uint8Array.of(0x8b)];
-  for (const value of values) {
-    chunks.push(typeof value === "number" ? encodeUnsigned(value) : encodeText(value));
-  }
-  return concat(...chunks);
-}
-
-function encodeUnsigned(value: number): Uint8Array {
-  validateUnsigned(value, "CBOR integer");
-  if (value < 24) return Uint8Array.of(value);
-  if (value < 256) return Uint8Array.of(0x18, value);
-  if (value < 65_536) return Uint8Array.of(0x19, value >>> 8, value & 0xff);
-  if (value < 4_294_967_296) {
-    return Uint8Array.of(
-      0x1a,
-      (value >>> 24) & 0xff,
-      (value >>> 16) & 0xff,
-      (value >>> 8) & 0xff,
-      value & 0xff,
-    );
-  }
-  const bytes = new Uint8Array(9);
-  bytes[0] = 0x1b;
-  let remaining = value;
-  for (let index = 8; index >= 1; index -= 1) {
-    bytes[index] = remaining % 256;
-    remaining = Math.floor(remaining / 256);
-  }
-  return bytes;
-}
-
-function encodeText(value: string): Uint8Array {
-  const bytes = textEncoder.encode(value);
-  const length = encodeLength(0x60, bytes.length);
-  return concat(length, bytes);
-}
-
-function encodeLength(type: number, length: number): Uint8Array {
-  if (length < 24) return Uint8Array.of(type + length);
-  if (length < 256) return Uint8Array.of(type + 24, length);
-  if (length < 65_536) return Uint8Array.of(type + 25, length >>> 8, length & 0xff);
-  throw new ProtocolError("CBOR text field is too long");
-}
-
 class CborReader {
   private offset = 0;
+  // Written out rather than declared as a constructor parameter property so the
+  // file runs under type-stripping runtimes such as `node --test`.
+  private readonly bytes: Uint8Array;
 
-  constructor(private readonly bytes: Uint8Array) {}
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
 
-  readArray(length: number): Array<{ number: number; text: string }> {
-    const initial = this.readByte();
-    if (initial >> 5 !== 4 || this.readAdditional(initial) !== length) {
+  readArray(length: number): CborValue[] {
+    if (this.readArrayHeader() !== length) {
       throw new ProtocolError("token payload must be a fixed CBOR array");
     }
+    return this.readValues(length);
+  }
+
+  readArrayHeader(): number {
+    const initial = this.readByte();
+    if (initial >> 5 !== 4) {
+      throw new ProtocolError("token payload must be a fixed CBOR array");
+    }
+    return this.readAdditional(initial);
+  }
+
+  readValues(length: number): CborValue[] {
     return Array.from({ length }, () => this.readValue());
   }
 
@@ -337,19 +359,19 @@ class CborReader {
     }
   }
 
-  private readValue(): { number: number; text: string } {
+  private readValue(): CborValue {
     const initial = this.readByte();
     const major = initial >> 5;
-    if (major === 0) return { number: this.readAdditional(initial), text: "" };
+    if (major === 0) return { major, number: this.readAdditional(initial), text: "" };
     if (major === 3) {
       const length = this.readAdditional(initial);
       if (length > MAX_TEXT_LENGTH * 4) throw new ProtocolError("CBOR text field is too long");
       const end = this.offset + length;
       if (end > this.bytes.length) throw new ProtocolError("truncated CBOR text field");
       try {
-        const text = textDecoder.decode(this.bytes.slice(this.offset, end));
+        const value = textDecoder.decode(this.bytes.slice(this.offset, end));
         this.offset = end;
-        return { number: 0, text };
+        return { major, number: 0, text: value };
       } catch {
         throw new ProtocolError("CBOR text field is not valid UTF-8");
       }
@@ -360,8 +382,10 @@ class CborReader {
   private readAdditional(initial: number): number {
     const additional = initial & 0x1f;
     if (additional < 24) return additional;
+    // 28-30 are reserved and 31 is the indefinite-length marker; neither may be
+    // read as a length, and this protocol only ever emits definite-length items.
+    if (additional > 27) throw new ProtocolError("invalid CBOR length");
     const byteCount = additional === 24 ? 1 : additional === 25 ? 2 : additional === 26 ? 4 : 8;
-    if (![1, 2, 4, 8].includes(byteCount)) throw new ProtocolError("invalid CBOR length");
     if (this.offset + byteCount > this.bytes.length) throw new ProtocolError("truncated CBOR value");
     let value = 0;
     for (let index = 0; index < byteCount; index += 1) {
@@ -388,20 +412,4 @@ function base64UrlToBytes(value: string): Uint8Array {
   } catch {
     throw new ProtocolError("invalid base64url value");
   }
-}
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    output.set(part, offset);
-    offset += part.length;
-  }
-  return output;
 }
