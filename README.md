@@ -26,6 +26,16 @@ That loop is powerful. It can also become difficult to leave.
 
 ---
 
+## Demo
+
+[![Breaker and Codex CLI two-person checkpoint demo](demo/breaker-codex/breaker-codex-demo.gif)](demo/breaker-codex/breaker-codex-demo.mp4)
+
+Watch Alice reach her limit, ask Bob for a signed grant, redeem it, and continue
+in Codex. Click the recording for the full-resolution MP4, or see the
+[reproducible VHS setup](demo/breaker-codex/README.md).
+
+---
+
 ## Why Breaker?
 
 Coding agents dramatically shorten the distance between an idea and visible progress.
