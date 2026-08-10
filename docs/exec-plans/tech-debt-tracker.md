@@ -13,6 +13,7 @@ Track concrete follow-up work that improves agent legibility, implementation qua
 7. **No relay audience binding** — A read signature captured by relay A replays against relay B. Including the origin in the signed message fixes it but requires the CLI to reproduce the exact origin the Worker observes (custom domain vs `workers.dev`, scheme, trailing slash), which is its own footgun.
 8. **Quota periods are UTC days** — `period_start` is `now / 86_400 * 86_400`, so a user in UTC+8 sees their quota reset at 08:00 local. A daily limit on human behaviour should follow the human's day.
 9. **`POST /api/requests` is unauthenticated and unthrottled** — By design the token's own signature is the check, so anyone with a fresh keypair can fill a partner's inbox. Wants a local allowlist of known requesters plus relay-side rate limiting.
+10. **`grant_step` has no behavioral consumer** — The field is validated, persisted, hashed into the policy id, and treated as a relaxation boundary, but CLI and web grants accept any positive integer up to the round maximum. Done means either enforcing the step in every grant surface and both protocol implementations, or removing the field and migrating policy identity deliberately.
 
 ## Closed
 

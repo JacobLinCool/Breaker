@@ -1,6 +1,10 @@
 # Architecture Overview
 
-This is the code map for the implemented Rust workspace. Product behavior and wire-format details live in [README.md](README.md); the serverless relay is a data-exchange surface, while the partner web interface is hosted by the CLI.
+This is the code map for the implemented Rust workspace. The [README](README.md)
+is the user guide, [Policy](docs/POLICY.md) owns quota and policy-change behavior,
+and [Protocol](docs/PROTOCOL.md) owns signed objects and transport flows. The
+serverless relay is a data-exchange surface, while the partner web interface is
+hosted by the CLI.
 
 ## Components
 
@@ -49,7 +53,10 @@ Cross-cutting security and failure rules are owned by [Security Requirements](do
 
 ## Entry Points
 
-The `breaker` binary implements the CLI listed in [README.md](README.md), including local `web` hosting and the relay `request --send` / `inbox` / `grant <n>` / `sync` commands. Core behavior is covered by library tests and the CLI flow tests in `crates/breaker-cli/tests/`.
+The `breaker` binary implements the CLI introduced in [README.md](README.md),
+including local `web` hosting and the relay `request --send` / `inbox` /
+`grant <n>` / `sync` commands. Core behavior is covered by library tests and the
+CLI flow tests in `crates/breaker-cli/tests/`.
 
 The Rust and TypeScript implementations of the wire format are independent and are
 held in agreement by `tests/vectors/protocol.json`: `breaker-core` generates and

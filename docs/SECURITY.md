@@ -1,7 +1,8 @@
 # Security
 
 Security rules for the V0 authorization boundary and the V1/V2 surfaces built on
-it. The product and wire-format specification lives in [README.md](../README.md).
+it. The [README](../README.md) is the user guide, while signed object shapes and
+transport lifecycle live in [Protocol](PROTOCOL.md).
 
 ## Sensitive Data
 
@@ -71,4 +72,5 @@ security review and regression tests. Cross-implementation behaviour is pinned b
 
 Backup, rotation, and secure deletion remain unspecified.
 
-See [ARCHITECTURE.md](../ARCHITECTURE.md) for code boundaries.
+See [Policy](POLICY.md) for commitment behavior and
+[ARCHITECTURE.md](../ARCHITECTURE.md) for code boundaries.

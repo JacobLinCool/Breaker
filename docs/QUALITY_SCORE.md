@@ -18,5 +18,6 @@ This is the quality ledger for documentation and implementation readiness.
 - Adapter artifacts are generated and tested as scripts; installation into each agent's user configuration remains an explicit integration step.
 - Quota periods follow UTC days rather than the user's local day.
 - Reasons are cleartext to whoever operates the relay.
+- `grant_step` is stored in policy identity and relaxation checks but does not currently constrain grant amounts.
 
 Update this file after each major bootstrap or implementation milestone. Replace grades with evidence from code and tests rather than optimism.

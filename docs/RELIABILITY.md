@@ -1,6 +1,9 @@
 # Reliability
 
-Reliability guidance for the V0 authorization boundary and optional V1 relay. Authorization-critical state remains local.
+Reliability guidance for the authorization boundary and optional relay.
+Authorization-critical state remains local. [Policy](POLICY.md) owns quota and
+partner behavior; [Protocol](PROTOCOL.md) owns object lifecycle and transport
+flows.
 
 ## Service Expectations
 

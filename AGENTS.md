@@ -4,14 +4,16 @@ This is the agent entrypoint for Breaker. Use the reading path below to find the
 
 ## Reading Order
 
-1. [README](README.md) — product, protocol, CLI, and release scopes
-2. [Architecture Overview](ARCHITECTURE.md) — implemented code boundaries
-3. [Security Requirements](docs/SECURITY.md) — trust and secret-handling rules
-4. [Reliability Requirements](docs/RELIABILITY.md) — operational guarantees and checks
-5. [Planning System](docs/PLANS.md) — execution-plan conventions
-6. [Quality Ledger](docs/QUALITY_SCORE.md) — documentation and implementation gaps
-7. [Documentation Debt Tracker](docs/exec-plans/tech-debt-tracker.md)
-8. [Reference Catalog](docs/references/index.md)
+1. [README](README.md) — product overview, user workflows, CLI quickstart, and release scope
+2. [Policy](docs/POLICY.md) — quota, grant schedule, partner, and policy-change behavior
+3. [Protocol](docs/PROTOCOL.md) — signed objects, lifecycle, and transport flows
+4. [Architecture Overview](ARCHITECTURE.md) — implemented code boundaries
+5. [Security Requirements](docs/SECURITY.md) — trust and secret-handling rules
+6. [Reliability Requirements](docs/RELIABILITY.md) — operational guarantees and checks
+7. [Planning System](docs/PLANS.md) — execution-plan conventions
+8. [Quality Ledger](docs/QUALITY_SCORE.md) — documentation and implementation gaps
+9. [Documentation Debt Tracker](docs/exec-plans/tech-debt-tracker.md)
+10. [Reference Catalog](docs/references/index.md)
 
 ## Working Rules
 
