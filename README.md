@@ -14,7 +14,7 @@ deny the request, or grant a limited number of additional turns.
 
 The quota creates the pause. The human checkpoint makes it social.
 
-> **Break the loop, not the tool.**
+> **Break the loop. Bring someone in.**
 
 ---
 
