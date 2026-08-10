@@ -2,14 +2,17 @@
 
 **A social circuit breaker for human-agent loops.**
 
-Coding agents make it easy to move from prompt to output to visible progress, then
-immediately send one more prompt. Breaker inserts a deliberate pause where
-continuing is no longer automatic.
+Coding agents make it easy to move from prompt to output to visible progress,
+then immediately send one more prompt. Breaker returns a trusted person to the
+moment when a closed human-agent loop would otherwise continue automatically.
 
 You choose a turn budget and trusted partners in advance. When the budget runs
-out, Breaker blocks the next agent turn. A partner reviews a signed request,
-talks with you, and either denies it or grants a limited number of additional
-turns.
+out, Breaker blocks the next agent turn, and continuing requires a signed grant
+from the partner you ask. The request can carry a signed reason, giving that
+person a concrete starting point to question the direction, contribute an idea,
+deny the request, or grant a limited number of additional turns.
+
+The quota creates the pause. The human checkpoint makes it social.
 
 > **Break the loop, not the tool.**
 
@@ -19,25 +22,24 @@ turns.
 
 [![Breaker and Codex CLI two-person checkpoint demo](demo/breaker-codex/breaker-codex-demo.gif)](demo/breaker-codex/breaker-codex-demo.mp4)
 
-Alice reaches her quota, asks Bob for a signed grant, redeems it, and continues
-in Codex. Click the recording for the full-resolution MP4, or use the
+Alice reaches her quota and explains why she wants another architecture pass.
+Bob reviews the signed request and grants two turns; Alice redeems them and
+continues in Codex. Click the recording for the full-resolution MP4, or use the
 [reproducible VHS setup](demo/breaker-codex/README.md).
 
 ---
 
 ## Who Breaker helps
 
-Breaker is for developers, students, solo builders, and anyone else who wants a
-deliberate boundary around an intense Codex or Claude Code session.
+Breaker is for developers, students, solo builders, and anyone else who finds an
+intense Codex or Claude Code session hard to step away from, or who wants a human
+perspective before the current direction grows further.
 
-You do not need to label your use as an addiction. It is enough to notice that a
-fast human-agent loop can be hard to step away from, or that another person's
-perspective would be useful before the current direction grows further.
-
-Partners can be friends, mentors, or teammates. They are not administrators.
-They provide an independent checkpoint: a moment to ask what you are building,
-which assumptions you are relying on, and whether more agent turns are the best
-next step.
+Friends, family members, partners, mentors, and teammates can serve as trusted
+collaborators at the checkpoint. They can ask what you are building, surface an
+assumption, contribute an idea, and decide whether more agent turns are the best
+next step. Their participation turns a solitary continuation decision into a
+small act of human exchange.
 
 ---
 
@@ -50,27 +52,44 @@ prompt → output → progress → another prompt → ...
 ```
 
 That speed is useful. It can also create an addiction-like reward loop in which
-the next action is cheap, immediate, and reinforcing. At the same time, a human
-and an agent can repeatedly strengthen the same assumptions without introducing
-a genuinely independent perspective.
+the next action is cheap, immediate, and reinforcing. A human and an agent can
+then repeatedly strengthen the same assumptions without introducing an
+independent perspective.
 
-Breaker may help interrupt both patterns. A self-chosen limit turns “one more
-prompt” into a pause, an explanation, and a conversation with another person.
+A social-media feed is built around other people's posts, events, and responses.
+Its pull can include fear of missing out: the desire to stay connected to what
+others are doing. A coding-agent session can be sticky for a different reason:
+immediate output, visible progress, and the low cost of one more prompt. It can
+also remain socially closed, producing hours of progress without contact with
+another person. Breaker treats the displacement of human conversation in these
+sessions as a design risk to investigate.
 
-Related research makes this mechanism plausible without establishing Breaker's
-effect in coding-agent sessions. In a randomized intervention with 629
-participants, people who adopted voluntary app limits reduced smartphone and
-Facebook use. A separate four-week field study found restrictive smartphone
-lockouts more effective than warnings, while also finding that restrictions need
-enough flexibility to remain acceptable. Breaker explores a related pattern:
-pre-commitment combined with a human-authorized, limited extension.
+The quota triggers a human checkpoint. Once it is reached, the desire for one
+more prompt becomes a request addressed to someone the user trusts. That person
+can ask for an explanation, challenge the direction, add an idea, and then deny
+the request or authorize a bounded continuation. Breaker explores whether this
+socially mediated pause can interrupt compulsive continuation while bringing
+human judgment back into creative work.
 
-- Ruru Hoong,
-  [“Self Control and Smartphone Use: An Experimental Study of Soft Commitment Devices”](https://doi.org/10.1016/j.euroecorev.2021.103924),
-  *European Economic Review*, 2021.
-- Jaejeung Kim et al.,
-  [“GoalKeeper: Exploring Interaction Lockout Mechanisms for Regulating Smartphone Use”](https://doi.org/10.1145/3314403),
-  *Proceedings of the ACM on Interactive, Mobile, Wearable and Ubiquitous Technologies*, 2019.
+Related HCI research supports parts of this design. Lock n' LoL let groups limit
+smartphone use together and required permission from another member after a
+temporary-use allowance ran out. Its 25-day field deployment registered 976
+users; participants associated group limiting with attention, connectedness, and
+social interaction. NUGU compared a social version of a smartphone intervention
+with a non-social version in a three-week quasi-experiment with 62 participants;
+the social group's usage time and app executions fell more, although existing
+friend groups made random assignment infeasible.
+
+- Minsam Ko et al.,
+  [“Lock n' LoL: Group-based Limiting Assistance App to Mitigate Smartphone Distractions in Group Activities”](https://doi.org/10.1145/2858036.2858568),
+  *CHI*, 2016.
+- Minsam Ko et al.,
+  [“NUGU: A Group-based Intervention App for Improving Self-Regulation of Limiting Smartphone Use”](https://doi.org/10.1145/2675133.2675244),
+  *CSCW*, 2015.
+
+Together, these studies motivate socially mediated restriction as a design
+mechanism. Whether that mechanism transfers to coding-agent sessions is the
+empirical question Breaker opens.
 
 ---
 
@@ -83,7 +102,7 @@ choose policy and partners
             ↓
        quota reached
             ↓
- signed request → human conversation
+ signed request → human checkpoint
             ↓
      deny / grant 1-N turns
             ↓
@@ -95,7 +114,7 @@ choose policy and partners
    forwards each prompt.
 3. When no turns remain, the hook blocks the prompt.
 4. You sign a request that identifies the partner, policy, grant round, maximum
-   grant, expiry, and your reason for asking.
+   grant, expiry, and, when provided, your reason for asking.
 5. The partner verifies what you signed and either denies the request or grants
    any whole number of turns from 1 to the signed maximum. You can continue only
    after redeeming their signed grant.
@@ -305,5 +324,5 @@ Maple Mono NF, then follow the [demo instructions](demo/breaker-codex/README.md)
   risks
 - [Reliability](docs/RELIABILITY.md) — persistence, availability, and failure
   behavior
-- [Research references](docs/references/digital-self-control.md) — evidence
-  behind the commitment-device analogy
+- [Research references](docs/references/socially-mediated-self-regulation.md) —
+  evidence and open questions behind the social-checkpoint mechanism
