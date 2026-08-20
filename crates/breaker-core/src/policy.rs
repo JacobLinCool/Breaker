@@ -1,5 +1,7 @@
 use crate::crypto::{PublicKeyText, encode_bytes};
 use crate::error::{BreakerError, Result};
+use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use ciborium::ser::into_writer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,11 +18,13 @@ pub enum Period {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub version: u32,
     pub base_turns: u32,
     pub period: Period,
-    pub grant_step: u32,
+    /// IANA time-zone name used for daily boundaries and policy previews.
+    pub time_zone: String,
     pub max_schedule: Vec<u32>,
     /// Anyone here may authorize a request addressed to them. Configure two or
     /// three up front: a single partner who is asleep or has lost their key is
@@ -67,7 +71,7 @@ struct PolicyWire<'a>(
     u32,
     u32,
     u8,
-    u32,
+    &'a str,
     &'a [u32],
     &'a [&'a str],
     u64,
@@ -78,15 +82,15 @@ struct PolicyWire<'a>(
 
 impl Policy {
     pub fn validate(&self) -> Result<()> {
-        if self.version != 1 {
+        if self.version != 2 {
             return Err(BreakerError::InvalidPolicyField("version"));
         }
         if self.base_turns == 0 {
             return Err(BreakerError::InvalidPolicyField("base_turns"));
         }
-        if self.grant_step == 0 {
-            return Err(BreakerError::InvalidPolicyField("grant_step"));
-        }
+        self.time_zone
+            .parse::<Tz>()
+            .map_err(|_| BreakerError::InvalidPolicyField("time_zone"))?;
         if self.max_schedule.is_empty() || self.max_schedule.contains(&0) {
             return Err(BreakerError::EmptyGrantSchedule);
         }
@@ -136,7 +140,7 @@ impl Policy {
             match self.period {
                 Period::Daily => 0,
             },
-            self.grant_step,
+            &self.time_zone,
             &self.max_schedule,
             &partners,
             self.request_expiry_secs,
@@ -151,15 +155,36 @@ impl Policy {
         Ok(format!("brpol_{}", encode_bytes(digest)))
     }
 
-    pub fn period_start(&self, now: u64) -> u64 {
-        match self.period {
-            Period::Daily => now / 86_400 * 86_400,
+    pub fn period_start(&self, now: u64) -> Result<u64> {
+        self.daily_boundary(now, false)
+    }
+
+    /// The next local daily boundary. DST means this is not necessarily the
+    /// current boundary plus 86,400 seconds.
+    pub fn next_period_start(&self, now: u64) -> Result<u64> {
+        self.daily_boundary(now, true)
+    }
+
+    fn daily_boundary(&self, now: u64, next: bool) -> Result<u64> {
+        self.validate()?;
+        let time_zone = self
+            .time_zone
+            .parse::<Tz>()
+            .map_err(|_| BreakerError::InvalidPolicyField("time_zone"))?;
+        let unix = i64::try_from(now).map_err(|_| BreakerError::InvalidPolicyField("time_zone"))?;
+        let instant = DateTime::<Utc>::from_timestamp(unix, 0)
+            .ok_or(BreakerError::InvalidPolicyField("time_zone"))?;
+        let mut date = instant.with_timezone(&time_zone).date_naive();
+        if next {
+            date = date
+                .succ_opt()
+                .ok_or(BreakerError::InvalidPolicyField("time_zone"))?;
         }
+        local_day_start(time_zone, date)
     }
 
     pub fn is_relaxation_from(&self, old: &Self) -> bool {
         self.base_turns > old.base_turns
-            || self.grant_step > old.grant_step
             || self.request_expiry_secs > old.request_expiry_secs
             || self.grant_expiry_secs > old.grant_expiry_secs
             || self.policy_relaxation_delay_secs < old.policy_relaxation_delay_secs
@@ -172,6 +197,7 @@ impl Policy {
                 .any(|(new, old)| new > old)
             || self.partners_relaxed(old)
             || self.period != old.period
+            || self.time_zone != old.time_zone
     }
 
     /// Adding anyone new widens who can unlock you, so it waits. Removing takes
@@ -196,10 +222,10 @@ impl Default for PolicyState {
     fn default() -> Self {
         Self {
             active: Policy {
-                version: 1,
+                version: 2,
                 base_turns: 30,
                 period: Period::Daily,
-                grant_step: 5,
+                time_zone: "UTC".to_owned(),
                 max_schedule: vec![20, 10, 5],
                 partners: Vec::new(),
                 request_expiry_secs: 600,
@@ -210,6 +236,30 @@ impl Default for PolicyState {
             pending: None,
         }
     }
+}
+
+/// Resolve the first real instant belonging to a local calendar date. Most
+/// zones have an unambiguous 00:00; zones with a midnight transition may skip
+/// or repeat it, so probe forward instead of panicking or switching to UTC.
+fn local_day_start(time_zone: Tz, date: NaiveDate) -> Result<u64> {
+    let midnight = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or(BreakerError::InvalidPolicyField("time_zone"))?;
+    for minute in 0..=(26 * 60) {
+        let candidate: NaiveDateTime = midnight + Duration::minutes(minute);
+        match time_zone.from_local_datetime(&candidate) {
+            LocalResult::Single(value) => {
+                return u64::try_from(value.timestamp())
+                    .map_err(|_| BreakerError::InvalidPolicyField("time_zone"));
+            }
+            LocalResult::Ambiguous(first, second) => {
+                return u64::try_from(first.timestamp().min(second.timestamp()))
+                    .map_err(|_| BreakerError::InvalidPolicyField("time_zone"));
+            }
+            LocalResult::None => {}
+        }
+    }
+    Err(BreakerError::InvalidPolicyField("time_zone"))
 }
 
 impl PolicyState {
@@ -331,6 +381,61 @@ mod tests {
         assert!(matches!(
             policy.validate(),
             Err(BreakerError::TooManyPartners { .. })
+        ));
+    }
+
+    #[test]
+    fn daily_period_starts_at_midnight_in_the_policy_zone() {
+        let policy = Policy {
+            time_zone: "Asia/Taipei".to_owned(),
+            ..PolicyState::default().active
+        };
+        let now = Utc
+            .with_ymd_and_hms(2026, 8, 21, 2, 30, 0)
+            .single()
+            .expect("instant")
+            .timestamp() as u64;
+        let expected = Utc
+            .with_ymd_and_hms(2026, 8, 20, 16, 0, 0)
+            .single()
+            .expect("midnight")
+            .timestamp() as u64;
+        assert_eq!(policy.period_start(now).expect("period"), expected);
+    }
+
+    #[test]
+    fn next_period_uses_dst_boundaries_not_fixed_seconds() {
+        let policy = Policy {
+            time_zone: "America/New_York".to_owned(),
+            ..PolicyState::default().active
+        };
+        let now = Utc
+            .with_ymd_and_hms(2026, 3, 8, 12, 0, 0)
+            .single()
+            .expect("instant")
+            .timestamp() as u64;
+        let start = policy.period_start(now).expect("start");
+        let next = policy.next_period_start(now).expect("next");
+        assert_eq!(next - start, 23 * 60 * 60);
+    }
+
+    #[test]
+    fn invalid_or_legacy_policy_versions_fail_closed() {
+        let invalid_zone = Policy {
+            time_zone: "Taipei-ish".to_owned(),
+            ..PolicyState::default().active
+        };
+        assert!(matches!(
+            invalid_zone.validate(),
+            Err(BreakerError::InvalidPolicyField("time_zone"))
+        ));
+        let legacy = Policy {
+            version: 1,
+            ..PolicyState::default().active
+        };
+        assert!(matches!(
+            legacy.validate(),
+            Err(BreakerError::InvalidPolicyField("version"))
         ));
     }
 

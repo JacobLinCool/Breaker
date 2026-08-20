@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  createGrantToken,
+  createPairingToken,
   decodeSignature,
   encodeRelayDenyMessage,
+  encodeRelayPushMessage,
   encodeRelayReadMessage,
   ProtocolError,
   verifyGrantToken,
+  verifyGrantForRequest,
+  verifyPairingToken,
+  verifyRelayDenial,
   verifyRelaySignature,
   verifyRequestToken,
 } from "./protocol.ts";
@@ -15,6 +21,7 @@ import type { RelayReadScope } from "./protocol.ts";
 interface Vectors {
   requesterPublicKey: string;
   partnerPublicKey: string;
+  pairing: { token: string; payloadHex: string };
   tokens: Array<{ name: string; kind: string; token: string; payloadHex: string }>;
   relayMessages: Array<{ name: string; message: string; signature: string; signer: string }>;
 }
@@ -30,6 +37,14 @@ function vector(name: string): { token: string; payloadHex: string } {
 }
 
 const textEncoder = new TextEncoder();
+
+async function signingKeyFromSeed(byte: number): Promise<CryptoKey> {
+  const prefix = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
+  const bytes = concat([prefix, new Uint8Array(32).fill(byte)]);
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return await crypto.subtle.importKey("pkcs8", copy.buffer, { name: "Ed25519" }, false, ["sign"]);
+}
 
 // Minimal CBOR writer, test-only: the relay decodes but never encodes requests,
 // so malformed payloads have to be built here.
@@ -126,11 +141,7 @@ test("every committed request vector decodes and verifies", async () => {
   }
 });
 
-test("version 1 vectors carry no reason and version 2 round-trips one", async () => {
-  const legacy = await verifyRequestToken(vector("request-v1-no-reason").token);
-  assert.equal(legacy.payload.version, 1);
-  assert.equal(legacy.payload.reason, "");
-
+test("version 2 vectors round-trip empty and written reasons", async () => {
   const empty = await verifyRequestToken(vector("request-v2-empty-reason").token);
   assert.equal(empty.payload.version, 2);
   assert.equal(empty.payload.reason, "");
@@ -149,31 +160,77 @@ test("the grant vector decodes and verifies", async () => {
   assert.equal(Buffer.from(verified.payloadBytes).toString("hex"), entry.payloadHex);
 });
 
+test("the browser creates Rust-identical pairing and grant tokens", async () => {
+  const partnerKey = await signingKeyFromSeed(11);
+  const pairing = await createPairingToken(
+    vectors.partnerPublicKey,
+    partnerKey,
+    "Alex 林",
+    1_700_000_042,
+    "pair_vector000000001",
+  );
+  assert.equal(pairing, vectors.pairing.token);
+  const verifiedPairing = await verifyPairingToken(pairing);
+  assert.equal(verifiedPairing.payload.display_name, "Alex 林");
+
+  const request = await verifyRequestToken(vector("request-v2-empty-reason").token);
+  const grant = await createGrantToken(
+    request.payload,
+    vectors.partnerPublicKey,
+    partnerKey,
+    5,
+    1_700_000_100,
+    "gr_vector00000000001",
+  );
+  assert.equal(grant, vector("grant-v1").token);
+  await verifyGrantForRequest(grant, request.payload);
+
+  await assert.rejects(
+    () => verifyGrantForRequest(grant, { ...request.payload, max_turns: 4 }),
+    /exceeds the request maximum/,
+  );
+});
+
+test("relay denial proof is bound to the request partner and id", async () => {
+  const request = await verifyRequestToken(vector("request-v2-empty-reason").token);
+  const denial = vectors.relayMessages.find((entry) => entry.name === "deny");
+  assert.ok(denial);
+  await verifyRelayDenial(request.payload, denial.signer, denial.signature);
+  await assert.rejects(
+    () => verifyRelayDenial({ ...request.payload, request_id: "req_other" }, denial.signer, denial.signature),
+    /denial signature is invalid/,
+  );
+  await assert.rejects(
+    () => verifyRelayDenial(request.payload, vectors.requesterPublicKey, denial.signature),
+    /denial partner does not match/,
+  );
+});
+
 test("a tampered request token fails signature verification", async () => {
   const token = vector("request-v2-with-reason").token;
   const flipped = `${token.slice(0, -3)}${token.at(-3) === "A" ? "B" : "A"}${token.slice(-2)}`;
   await assert.rejects(() => verifyRequestToken(flipped));
 });
 
-test("version must match arity in both directions", async () => {
+test("request version 1 and non-v2 arities are rejected", async () => {
   await rejects(
     toToken(cborArray([...requestFields(1), "a reason"])),
-    /version 1 does not match its 12-element payload/,
+    /unsupported request version 1/,
     "12 elements declaring version 1",
   );
   await rejects(
     toToken(cborArray(requestFields(2))),
-    /version 2 does not match its 11-element payload/,
+    /fixed CBOR array/,
     "11 elements declaring version 2",
   );
   await rejects(
     toToken(cborArray([...requestFields(3), ""])),
-    /version 3 does not match/,
+    /unsupported request version 3/,
     "unknown version",
   );
   await rejects(
     toToken(cborArray([...requestFields(2), "", 0])),
-    /must contain 11 or 12 CBOR elements/,
+    /fixed CBOR array/,
     "13 elements",
   );
 });
@@ -240,6 +297,7 @@ test("relay message literals agree with the Rust implementation", async () => {
     request: vectors.partnerPublicKey,
   };
   for (const entry of vectors.relayMessages) {
+    if (entry.name.startsWith("push-")) continue;
     assert.equal(
       entry.signer,
       expectedSigners[entry.name],
@@ -272,6 +330,37 @@ test("relay message literals agree with the Rust implementation", async () => {
       `${entry.name} signature must not verify as the other identity`,
     );
   }
+});
+
+test("push subscription scopes agree with Rust and cannot be crossed", async () => {
+  for (const name of ["push-subscribe", "push-unsubscribe"] as const) {
+    const entry = vectors.relayMessages.find((candidate) => candidate.name === name);
+    assert.ok(entry, `${name} vector exists`);
+    const action = name === "push-subscribe" ? "SUBSCRIBE" : "UNSUBSCRIBE";
+    const message = encodeRelayPushMessage(
+      action,
+      vectors.partnerPublicKey,
+      "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "1700000042",
+    );
+    assert.equal(new TextDecoder().decode(message), entry.message);
+    assert.equal(
+      await verifyRelaySignature(entry.signer, message, decodeSignature(entry.signature)),
+      true,
+    );
+  }
+
+  const subscribe = vectors.relayMessages.find((candidate) => candidate.name === "push-subscribe")!;
+  const unsubscribeMessage = encodeRelayPushMessage(
+    "UNSUBSCRIBE",
+    vectors.partnerPublicKey,
+    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "1700000042",
+  );
+  assert.equal(
+    await verifyRelaySignature(subscribe.signer, unsubscribeMessage, decodeSignature(subscribe.signature)),
+    false,
+  );
 });
 
 test("a relay signature does not carry across scopes", async () => {

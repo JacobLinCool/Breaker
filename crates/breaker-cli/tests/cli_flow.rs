@@ -107,34 +107,30 @@ fn a_second_partner_waits_out_the_relaxation_delay() {
 }
 
 #[test]
-fn adapter_install_generates_executable_checks_and_claude_fragment() {
+fn installed_hook_commands_ping_then_fail_closed_when_quota_is_exhausted() {
     let root = tempdir().expect("tempdir");
     stdout(run(root.path(), &["init"]));
-    stdout(run(root.path(), &["install", "claude"]));
-    stdout(run(root.path(), &["install", "codex"]));
-
-    assert!(root.path().join("adapters/claude/pre-prompt").is_file());
-    assert!(
-        root.path()
-            .join("adapters/claude/settings.fragment.json")
-            .is_file()
-    );
-    assert!(root.path().join("adapters/codex/pre-prompt").is_file());
-    assert!(root.path().join("adapters/codex/hooks.json").is_file());
-    assert!(
-        root.path()
-            .join("adapters/codex/config.fragment.toml")
-            .is_file()
-    );
+    std::fs::write(
+        root.path().join("preferences.toml"),
+        format!(
+            "version = 1\ndisplay_name = \"Test\"\nlocale = \"en\"\n\
+             preferred_transport = \"manual\"\npolicy_configured = true\n\n\
+             [[integrations]]\nagent = \"claude\"\nconfig_path = \"/tmp/settings.json\"\n\
+             config_hash = \"{}\"\ninstalled_at = 1\n",
+            "0".repeat(64)
+        ),
+    )
+    .expect("preferences");
 
     stdout(run(root.path(), &["policy", "set", "--base-turns", "1"]));
-    let pre_prompt = root.path().join("adapters/claude/pre-prompt");
-    let allowed = Command::new(&pre_prompt)
-        .output()
-        .expect("run adapter with quota");
-    assert!(allowed.status.success());
-    let blocked = Command::new(&pre_prompt)
-        .output()
-        .expect("run adapter without quota");
+    stdout(run(root.path(), &["hook", "ping", "--agent", "claude"]));
+    stdout(run(root.path(), &["hook", "consume", "--agent", "claude"]));
+    let blocked = run(root.path(), &["hook", "consume", "--agent", "claude"]);
     assert_eq!(blocked.status.code(), Some(2));
+    let preferences =
+        std::fs::read_to_string(root.path().join("preferences.toml")).expect("updated preferences");
+    assert!(preferences.contains("last_ping_at = "));
+
+    assert!(!run(root.path(), &["install", "claude"]).status.success());
+    assert!(!run(root.path(), &["web"]).status.success());
 }

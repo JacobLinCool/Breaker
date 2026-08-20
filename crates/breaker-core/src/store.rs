@@ -2,21 +2,24 @@ use crate::contacts::Contacts;
 use crate::crypto::{Identity, write_private_file};
 use crate::error::{BreakerError, Result};
 use crate::policy::{Policy, PolicyState};
+use crate::preferences::Preferences;
 use crate::protocol::{Grant, Request};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const IDENTITY_FILE: &str = "identity.toml";
 const POLICY_FILE: &str = "policy.toml";
 const CONTACTS_FILE: &str = "contacts.toml";
+const PREFERENCES_FILE: &str = "preferences.toml";
 const DATABASE_FILE: &str = "state.sqlite";
 
 pub struct StateStore {
     home: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct QuotaStatus {
     pub period_start: u64,
     pub base_turns: u32,
@@ -110,9 +113,7 @@ impl StateStore {
                 BreakerError::Io(error)
             }
         })?;
-        let mut document: toml::Value = toml::from_str(&content)?;
-        migrate_policy_document(&mut document);
-        let state: PolicyState = document.try_into()?;
+        let state: PolicyState = toml::from_str(&content)?;
         state.active.validate()?;
         if let Some(pending) = &state.pending {
             pending.policy.validate()?;
@@ -129,12 +130,36 @@ impl StateStore {
         write_private_file(&self.home.join(POLICY_FILE), content.as_bytes())
     }
 
+    pub fn replace_initial_policy(&self, policy: Policy) -> Result<()> {
+        policy.validate()?;
+        let preferences = self.load_preferences()?;
+        if preferences.policy_configured {
+            return Err(BreakerError::InitialSetupComplete);
+        }
+        let current = self.load_policy_state()?;
+        if !current.active.partners.is_empty() || current.pending.is_some() {
+            return Err(BreakerError::InitialSetupComplete);
+        }
+        self.save_policy_state(&PolicyState {
+            active: policy.normalized(),
+            pending: None,
+        })
+    }
+
     pub fn load_contacts(&self) -> Result<Contacts> {
         Contacts::load(&self.home.join(CONTACTS_FILE))
     }
 
     pub fn save_contacts(&self, contacts: &Contacts) -> Result<()> {
         contacts.save(&self.home.join(CONTACTS_FILE))
+    }
+
+    pub fn load_preferences(&self) -> Result<Preferences> {
+        Preferences::load(&self.home.join(PREFERENCES_FILE))
+    }
+
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
+        preferences.save(&self.home.join(PREFERENCES_FILE))
     }
 
     pub fn activate_pending_policy(&self, now: u64) -> Result<()> {
@@ -155,7 +180,7 @@ impl StateStore {
     }
 
     pub fn quota_status(&self, policy: &Policy, now: u64) -> Result<QuotaStatus> {
-        let period_start = policy.period_start(now);
+        let period_start = policy.period_start(now)?;
         let connection = self.connection()?;
         let consumed = connection
             .query_row(
@@ -201,7 +226,7 @@ impl StateStore {
     }
 
     pub fn consume_turn(&self, policy: &Policy, now: u64) -> Result<QuotaStatus> {
-        let period_start = policy.period_start(now);
+        let period_start = policy.period_start(now)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let consumed = read_consumed(&transaction, period_start)?;
@@ -291,6 +316,30 @@ impl StateStore {
         let request = Request::decode(&token)?;
         request.verify()?;
         Ok(request)
+    }
+
+    pub fn latest_request(&self, period_start: u64, now: u64) -> Result<Option<(Request, String)>> {
+        let connection = self.connection()?;
+        connection.execute(
+            "UPDATE requests SET status = 'expired'
+             WHERE period_start = ?1 AND status = 'pending' AND expires_at <= ?2",
+            params![period_start, now],
+        )?;
+        let entry = connection
+            .query_row(
+                "SELECT token, status FROM requests
+                 WHERE period_start = ?1 ORDER BY issued_at DESC LIMIT 1",
+                params![period_start],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        entry
+            .map(|(token, status)| {
+                let request = Request::decode(&token)?;
+                request.verify()?;
+                Ok((request, status))
+            })
+            .transpose()
     }
 
     pub fn mark_request_denied_if_present(&self, request_id: &str) -> Result<()> {
@@ -423,30 +472,6 @@ impl StateStore {
 
     fn connection(&self) -> Result<Connection> {
         Ok(Connection::open(self.home.join(DATABASE_FILE))?)
-    }
-}
-
-/// Rewrite the single-partner shape onto the multi-partner one.
-///
-/// This has to exist rather than leaning on `#[serde(default)]`: without it an
-/// existing `policy.toml` loads cleanly with *zero* partners, and the user is
-/// hard-blocked by a `PartnerNotConfigured` that names nothing they did.
-/// The read stays side-effect-free; the new shape lands on the next write.
-fn migrate_policy_document(document: &mut toml::Value) {
-    for path in [&["active"][..], &["pending", "policy"][..]] {
-        let mut cursor = Some(&mut *document);
-        for key in path {
-            cursor = cursor.and_then(|value| value.get_mut(*key));
-        }
-        let Some(table) = cursor.and_then(toml::Value::as_table_mut) else {
-            continue;
-        };
-        let Some(toml::Value::String(partner)) = table.remove("partner_public_key") else {
-            continue;
-        };
-        table
-            .entry("partners".to_owned())
-            .or_insert_with(|| toml::Value::Array(vec![toml::Value::String(partner)]));
     }
 }
 

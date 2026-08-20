@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Breaker">
+  <rect width="512" height="512" fill="#20312c"/>
+  <path fill="#fffaf1" d="M166 137h106c62 0 98 25 98 70 0 28-16 49-46 60 39 9 59 32 59 67 0 53-43 80-117 80H166V137Zm94 109c33 0 50-10 50-31 0-20-16-30-48-30h-33v61h31Zm8 119c35 0 53-13 53-37 0-24-18-36-55-36h-37v73h39Z"/>
+  <path fill="#74a08e" d="M136 257h240v20H136z"/>
+</svg>

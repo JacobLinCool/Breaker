@@ -5,17 +5,28 @@
   "packageManager": "pnpm@11.20.0",
   "scripts": {
     "cf:types": "wrangler types --include-runtime=false",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build-companion.mjs",
+    "dev": "pnpm build && wrangler dev",
+    "deploy": "pnpm build && node scripts/write-deploy-config.mjs && wrangler d1 migrations apply BREAKER_DB --remote --config .wrangler/deploy.jsonc && wrangler deploy --config .wrangler/deploy.jsonc",
+    "deploy:ci": "pnpm deploy",
+    "deploy:dry-run": "pnpm build && wrangler deploy --dry-run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.companion.json --noEmit && tsc -p tsconfig.service-worker.json --noEmit",
     "test": "node --test \"src/**/*.test.ts\"",
     "d1:migrate:local": "wrangler d1 migrations apply BREAKER_DB --local",
-    "d1:migrate:remote": "wrangler d1 migrations apply BREAKER_DB --remote"
+    "d1:migrate:remote": "node scripts/write-deploy-config.mjs && wrangler d1 migrations apply BREAKER_DB --remote --config .wrangler/deploy.jsonc"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260807.2",
-    "@types/node": "^26.1.2",
+    "@cloudflare/workers-types": "^5.20260819.1",
+    "@types/node": "^26.2.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/web-push": "^3.6.4",
+    "esbuild": "^0.28.2",
+    "sharp": "^0.35.3",
     "typescript": "^7.0.2",
-    "wrangler": "^4.120.0"
+    "wrangler": "^4.124.0"
   }
 }

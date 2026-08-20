@@ -1,17 +1,25 @@
 import {
   decodeSignature,
   encodeRelayDenyMessage,
+  encodeRelayPushMessage,
   encodeRelayReadMessage,
   ProtocolError,
+  sha256Hex,
   validatePublicKey,
   verifyGrantToken,
+  verifyPairingToken,
   verifyRelaySignature,
   verifyRequestToken,
-} from "./protocol";
-import type { GrantPayload, RelayReadScope, RequestPayload } from "./protocol";
+} from "./protocol.ts";
+import type { GrantPayload, RelayReadScope, RequestPayload } from "./protocol.ts";
+import QRCode from "qrcode";
+import webpush from "web-push";
 
 interface Environment {
   BREAKER_DB: D1Database;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 type RequestStatus = "pending" | "denied" | "granted" | "expired";
@@ -22,6 +30,8 @@ interface RequestRow extends RequestPayload {
   created_at: number;
   updated_at: number;
   grant_token: string | null;
+  denial_partner: string | null;
+  denial_signature: string | null;
 }
 
 interface RequestView {
@@ -30,23 +40,39 @@ interface RequestView {
   status: RequestStatus;
   payload: RequestPayload;
   grantToken?: string;
+  denial?: { partner: string; signature: string };
 }
 
 interface JsonObject {
   [key: string]: unknown;
 }
 
+interface StoredPushSubscription {
+  endpoint_hash: string;
+  partner: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  expiration_time: number | null;
+}
+
+interface PushSubscriptionInput {
+  endpoint: string;
+  expirationTime: number | null;
+  keys: { p256dh: string; auth: string };
+}
+
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_INBOX_SIZE = 50;
 const MAX_READ_SKEW_SECS = 120;
+const MAX_PUSH_SUBSCRIPTIONS = 8;
 const TIMESTAMP_PATTERN = /^\d{1,15}$/;
 
 export default {
-  async fetch(request: Request, env: Environment): Promise<Response> {
-    // No browser ever calls this Worker: the partner's console talks to the local
-    // CLI, which proxies here server-side. So there is no CORS to answer, and
-    // adding an Access-Control-* header would re-open drive-by enumeration of
-    // anybody's request history by any page the victim happens to visit.
+  async fetch(request: Request, env: Environment, context: ExecutionContext): Promise<Response> {
+    // The Companion PWA is served from this exact origin. Cross-origin callers
+    // still receive no CORS permission; authenticated reads and push mutations
+    // additionally require a fresh device signature.
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 405,
@@ -57,7 +83,7 @@ export default {
     if (!url.pathname.startsWith("/api/")) return jsonError("not found", 404);
 
     try {
-      return await routeApi(request, env.BREAKER_DB, url);
+      return await routeApi(request, env, context, url);
     } catch (error) {
       if (error instanceof ApiError) return jsonError(error.message, error.status);
       if (error instanceof ProtocolError) return jsonError(error.message, 400);
@@ -67,36 +93,68 @@ export default {
   },
 };
 
-async function routeApi(request: Request, db: D1Database, url: URL): Promise<Response> {
+async function routeApi(
+  request: Request,
+  env: Environment,
+  context: ExecutionContext,
+  url: URL,
+): Promise<Response> {
   const segments = url.pathname.split("/").filter(Boolean);
   if (segments.length === 2 && segments[1] === "health" && request.method === "GET") {
-    return jsonResponse({ service: "breaker-relay", protocol: 1, relayApi: 2 });
+    return jsonResponse({
+      service: "breaker-relay",
+      protocol: 1,
+      relayApi: 2,
+      companionApi: 1,
+      pushConfigured: pushIsConfigured(env),
+    });
+  }
+  if (segments.length === 3 && segments[1] === "companion" && segments[2] === "config") {
+    if (request.method !== "GET") throw new ApiError("method not allowed", 405);
+    return jsonResponse({
+      companionApi: 1,
+      vapidPublicKey: env.VAPID_PUBLIC_KEY ?? null,
+      pushConfigured: pushIsConfigured(env),
+    });
+  }
+  if (segments.length === 3 && segments[1] === "companion" && segments[2] === "pairing-qr") {
+    if (request.method !== "POST") throw new ApiError("method not allowed", 405);
+    return await pairingQr(request);
+  }
+  if (segments.length === 3 && segments[1] === "push" && segments[2] === "subscriptions") {
+    if (request.method === "POST") return await subscribeToPush(request, env.BREAKER_DB);
+    if (request.method === "DELETE") return await unsubscribeFromPush(request, env.BREAKER_DB);
+    throw new ApiError("method not allowed", 405);
   }
 
   if (segments.length === 2 && segments[1] === "requests" && request.method === "POST") {
-    return await createRequest(request, db);
+    return await createRequest(request, env, context);
   }
   if (segments.length === 2 && segments[1] === "inbox" && request.method === "GET") {
     const partner = requiredKey(url, "partner");
     await authorizeRead(request, "INBOX", partner, [partner]);
-    return await listRequests(db, partner, "partner");
+    return await listRequests(env.BREAKER_DB, partner, "partner");
   }
   if (segments.length === 2 && segments[1] === "sync" && request.method === "GET") {
     const requester = requiredKey(url, "requester");
     await authorizeRead(request, "SYNC", requester, [requester]);
-    return await listRequests(db, requester, "requester");
+    return await listRequests(env.BREAKER_DB, requester, "requester");
   }
   if (segments.length === 3 && segments[1] === "requests" && request.method === "GET") {
-    return await getRequest(request, db, segments[2]);
+    return await getRequest(request, env.BREAKER_DB, segments[2]);
   }
   if (segments.length === 4 && segments[1] === "requests" && request.method === "POST") {
-    if (segments[3] === "grant") return await publishGrant(request, db, segments[2]);
-    if (segments[3] === "deny") return await denyRequest(request, db, segments[2]);
+    if (segments[3] === "grant") return await publishGrant(request, env.BREAKER_DB, segments[2]);
+    if (segments[3] === "deny") return await denyRequest(request, env.BREAKER_DB, segments[2]);
   }
   throw new ApiError("not found", 404);
 }
 
-async function createRequest(request: Request, db: D1Database): Promise<Response> {
+async function createRequest(
+  request: Request,
+  env: Environment,
+  context: ExecutionContext,
+): Promise<Response> {
   const body = await readJson(request);
   const token = stringField(body, "token");
   if (token.length > 32_768) throw new ApiError("request token is too long", 413);
@@ -104,7 +162,7 @@ async function createRequest(request: Request, db: D1Database): Promise<Response
   const now = unixNow();
   if (verified.payload.expires_at <= now) throw new ApiError("request has expired", 410);
 
-  await db
+  const insertion = await env.BREAKER_DB
     .prepare(
       `INSERT OR IGNORE INTO relay_requests
        (request_id, version, request_token, requester, partner, policy_id, period_start,
@@ -131,9 +189,225 @@ async function createRequest(request: Request, db: D1Database): Promise<Response
     )
     .run();
 
-  const row = await findRequest(db, verified.payload.request_id);
+  const row = await findRequest(env.BREAKER_DB, verified.payload.request_id);
   if (!row) throw new ApiError("request was not stored", 500);
+  if (row.request_token !== token) {
+    throw new ApiError("request id already belongs to a different signed request", 409);
+  }
+  if (insertion.meta.changes > 0 && row.status === "pending" && pushIsConfigured(env)) {
+    context.waitUntil(notifyPartner(env, row.partner, row.request_id));
+  }
   return jsonResponse(requestView(row), row.status === "pending" ? 201 : 200);
+}
+
+async function pairingQr(request: Request): Promise<Response> {
+  const body = await readJson(request);
+  const token = stringField(body, "token");
+  if (token.length > 8_192) throw new ApiError("pairing token is too long", 413);
+  await verifyPairingToken(token);
+  const svg = await QRCode.toString(token, {
+    type: "svg",
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 360,
+    color: { dark: "#20312c", light: "#fffdf8" },
+  });
+  return secureResponse(svg, 200, "image/svg+xml; charset=utf-8");
+}
+
+async function subscribeToPush(request: Request, db: D1Database): Promise<Response> {
+  const body = await readJson(request);
+  const partner = stringField(body, "partner");
+  validatePublicKey(partner);
+  const timestamp = stringField(body, "timestamp");
+  validateFreshTimestamp(timestamp);
+  const subscription = pushSubscriptionField(body, "subscription");
+  const endpointHash = await sha256Hex(subscription.endpoint);
+  await verifyPushAuthorization(body, "SUBSCRIBE", partner, endpointHash, timestamp);
+
+  const existing = await db
+    .prepare("SELECT partner FROM push_subscriptions WHERE endpoint_hash = ?")
+    .bind(endpointHash)
+    .first<{ partner: string }>();
+  if (existing && existing.partner !== partner) {
+    throw new ApiError("push subscription belongs to another device identity", 409);
+  }
+  if (!existing) {
+    const count = await db
+      .prepare("SELECT COUNT(*) AS count FROM push_subscriptions WHERE partner = ?")
+      .bind(partner)
+      .first<{ count: number }>();
+    if ((count?.count ?? 0) >= MAX_PUSH_SUBSCRIPTIONS) {
+      throw new ApiError("device has too many push subscriptions", 409);
+    }
+  }
+
+  const now = unixNow();
+  await db
+    .prepare(
+      `INSERT INTO push_subscriptions
+       (endpoint_hash, partner, endpoint, p256dh, auth, expiration_time, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint_hash) DO UPDATE SET
+         p256dh = excluded.p256dh,
+         auth = excluded.auth,
+         expiration_time = excluded.expiration_time,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(
+      endpointHash,
+      partner,
+      subscription.endpoint,
+      subscription.keys.p256dh,
+      subscription.keys.auth,
+      subscription.expirationTime,
+      now,
+      now,
+    )
+    .run();
+  return jsonResponse({ ok: true, endpointHash }, existing ? 200 : 201);
+}
+
+async function unsubscribeFromPush(request: Request, db: D1Database): Promise<Response> {
+  const body = await readJson(request);
+  const partner = stringField(body, "partner");
+  validatePublicKey(partner);
+  const timestamp = stringField(body, "timestamp");
+  validateFreshTimestamp(timestamp);
+  const endpoint = stringField(body, "endpoint");
+  validatePushEndpoint(endpoint);
+  const endpointHash = await sha256Hex(endpoint);
+  await verifyPushAuthorization(body, "UNSUBSCRIBE", partner, endpointHash, timestamp);
+  await db
+    .prepare("DELETE FROM push_subscriptions WHERE endpoint_hash = ? AND partner = ?")
+    .bind(endpointHash, partner)
+    .run();
+  return jsonResponse({ ok: true });
+}
+
+async function verifyPushAuthorization(
+  body: JsonObject,
+  action: "SUBSCRIBE" | "UNSUBSCRIBE",
+  partner: string,
+  endpointHash: string,
+  timestamp: string,
+): Promise<void> {
+  const signature = decodeSignature(stringField(body, "signature"));
+  const message = encodeRelayPushMessage(action, partner, endpointHash, timestamp);
+  if (!(await verifyRelaySignature(partner, message, signature))) {
+    throw new ApiError("push authorization signature is invalid", 403);
+  }
+}
+
+function pushSubscriptionField(body: JsonObject, field: string): PushSubscriptionInput {
+  const value = body[field];
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError(`${field} is required`, 400);
+  }
+  const subscription = value as JsonObject;
+  const endpoint = stringField(subscription, "endpoint");
+  validatePushEndpoint(endpoint);
+  const expiration = subscription.expirationTime;
+  if (
+    expiration !== null &&
+    expiration !== undefined &&
+    (typeof expiration !== "number" || !Number.isSafeInteger(expiration) || expiration < 0)
+  ) {
+    throw new ApiError("push expirationTime is invalid", 400);
+  }
+  const rawKeys = subscription.keys;
+  if (!rawKeys || typeof rawKeys !== "object" || Array.isArray(rawKeys)) {
+    throw new ApiError("push subscription keys are required", 400);
+  }
+  const keys = rawKeys as JsonObject;
+  const p256dh = stringField(keys, "p256dh");
+  const auth = stringField(keys, "auth");
+  if (decodeBase64Url(p256dh).length !== 65 || decodeBase64Url(auth).length !== 16) {
+    throw new ApiError("push subscription keys have invalid lengths", 400);
+  }
+  return { endpoint, expirationTime: (expiration as number | null | undefined) ?? null, keys: { p256dh, auth } };
+}
+
+function validatePushEndpoint(endpoint: string): void {
+  if (endpoint.length > 2_048) throw new ApiError("push endpoint is too long", 413);
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new ApiError("push endpoint must be a valid URL", 400);
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) {
+    throw new ApiError("push endpoint must be an HTTPS capability URL", 400);
+  }
+}
+
+function validateFreshTimestamp(timestamp: string): void {
+  if (!TIMESTAMP_PATTERN.test(timestamp)) throw new ApiError("timestamp must be Unix seconds", 400);
+  if (Math.abs(unixNow() - Number(timestamp)) > MAX_READ_SKEW_SECS) {
+    throw new ApiError(`timestamp is outside the ${MAX_READ_SKEW_SECS}s window`, 401);
+  }
+}
+
+function decodeBase64Url(value: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new ApiError("invalid base64url value", 400);
+  try {
+    const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "="));
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    throw new ApiError("invalid base64url value", 400);
+  }
+}
+
+function pushIsConfigured(env: Environment): boolean {
+  return Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.VAPID_SUBJECT);
+}
+
+export function pushNotificationPayload(requestId: string): string {
+  return JSON.stringify({
+    type: "breaker-request",
+    title: "Breaker",
+    body: "A Breaker request is waiting for your decision.",
+    tag: `breaker-${requestId}`,
+    data: { requestId },
+  });
+}
+
+async function notifyPartner(env: Environment, partner: string, requestId: string): Promise<void> {
+  if (!pushIsConfigured(env)) return;
+  webpush.setVapidDetails(env.VAPID_SUBJECT!, env.VAPID_PUBLIC_KEY!, env.VAPID_PRIVATE_KEY!);
+  const result = await env.BREAKER_DB
+    .prepare(
+      `SELECT endpoint_hash, partner, endpoint, p256dh, auth, expiration_time
+       FROM push_subscriptions WHERE partner = ? ORDER BY created_at DESC LIMIT ?`,
+    )
+    .bind(partner, MAX_PUSH_SUBSCRIPTIONS)
+    .all<StoredPushSubscription>();
+  const payload = pushNotificationPayload(requestId);
+  await Promise.all(
+    result.results.map(async (stored) => {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: stored.endpoint,
+            expirationTime: stored.expiration_time,
+            keys: { p256dh: stored.p256dh, auth: stored.auth },
+          },
+          payload,
+          { TTL: 600, urgency: "high", topic: "breaker-request" },
+        );
+      } catch (error) {
+        const statusCode = error instanceof webpush.WebPushError ? error.statusCode : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          await env.BREAKER_DB
+            .prepare("DELETE FROM push_subscriptions WHERE endpoint_hash = ?")
+            .bind(stored.endpoint_hash)
+            .run();
+          return;
+        }
+        console.error("push delivery failed", { requestId, statusCode });
+      }
+    }),
+  );
 }
 
 function requiredKey(url: URL, field: "partner" | "requester"): string {
@@ -236,15 +510,17 @@ async function publishGrant(request: Request, db: D1Database, requestId: string)
   }
   validateGrantMatchesRequest(grant, row, now);
 
-  await db
-    .prepare(
-      `INSERT INTO relay_grants
+  await db.batch([
+    db.prepare(
+      `INSERT OR IGNORE INTO relay_grants
        (grant_id, request_id, grant_token, requester, issuer, policy_id,
         period_start, grant_index, turns, issued_at, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(request_id) DO NOTHING`,
-    )
-    .bind(
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM relay_requests
+         WHERE request_id = ? AND status = 'pending'
+       )`,
+    ).bind(
       grant.grant_id,
       grant.request_id,
       grantToken,
@@ -257,15 +533,25 @@ async function publishGrant(request: Request, db: D1Database, requestId: string)
       grant.issued_at,
       grant.expires_at,
       now,
-    )
-    .run();
-  await db
-    .prepare("UPDATE relay_requests SET status = 'granted', updated_at = ? WHERE request_id = ? AND status = 'pending'")
-    .bind(now, requestId)
-    .run();
+      requestId,
+    ),
+    db.prepare(
+      `UPDATE relay_requests SET status = 'granted', updated_at = ?
+       WHERE request_id = ? AND status = 'pending'
+         AND EXISTS (
+           SELECT 1 FROM relay_grants
+           WHERE request_id = ? AND grant_token = ?
+         )`,
+    ).bind(now, requestId, requestId, grantToken),
+  ]);
 
   const updated = await findRequest(db, requestId);
   if (!updated) throw new ApiError("request was not stored", 500);
+  if (updated.status === "denied") throw new ApiError("request has been denied", 409);
+  if (updated.status === "expired") throw new ApiError("request has expired", 410);
+  if (updated.status !== "granted" || updated.grant_token !== grantToken) {
+    throw new ApiError("request already has a different grant", 409);
+  }
   return jsonResponse(requestView(updated), 201);
 }
 
@@ -274,19 +560,37 @@ async function denyRequest(request: Request, db: D1Database, requestId: string):
   if (!row) throw new ApiError("request not found", 404);
   const body = await readJson(request);
   const partner = stringField(body, "partner");
-  const signature = decodeSignature(stringField(body, "signature"));
+  const signatureText = stringField(body, "signature");
+  const signature = decodeSignature(signatureText);
   if (partner !== row.partner) throw new ApiError("partner does not match request", 403);
   if (!(await verifyRelaySignature(partner, encodeRelayDenyMessage(requestId), signature))) {
     throw new ApiError("deny signature is invalid", 403);
   }
   if (row.status === "granted") throw new ApiError("request already has a grant", 409);
   const now = unixNow();
+  if (row.status === "expired" || row.expires_at <= now) {
+    await markExpired(db, row.request_id, now);
+    throw new ApiError("request has expired", 410);
+  }
   await db
-    .prepare("UPDATE relay_requests SET status = 'denied', updated_at = ? WHERE request_id = ? AND status = 'pending'")
-    .bind(now, requestId)
+    .prepare(
+      `UPDATE relay_requests
+       SET status = 'denied', denial_partner = ?, denial_signature = ?, updated_at = ?
+       WHERE request_id = ? AND status = 'pending'`,
+    )
+    .bind(partner, signatureText, now, requestId)
     .run();
   const updated = await findRequest(db, requestId);
   if (!updated) throw new ApiError("request was not stored", 500);
+  if (
+    updated.status !== "denied" ||
+    updated.denial_partner !== partner ||
+    updated.denial_signature !== signatureText
+  ) {
+    if (updated.status === "granted") throw new ApiError("request already has a grant", 409);
+    if (updated.status === "expired") throw new ApiError("request has expired", 410);
+    throw new ApiError("request decision changed", 409);
+  }
   return jsonResponse(requestView(updated));
 }
 
@@ -344,14 +648,23 @@ function requestView(row: RequestRow): RequestView {
       reason: row.reason ?? "",
     },
     ...(row.grant_token ? { grantToken: row.grant_token } : {}),
+    ...(row.denial_partner && row.denial_signature
+      ? { denial: { partner: row.denial_partner, signature: row.denial_signature } }
+      : {}),
   };
 }
 
 async function readJson(request: Request): Promise<JsonObject> {
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") {
+    throw new ApiError("Content-Type must be application/json", 415);
+  }
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > MAX_BODY_BYTES) throw new ApiError("request body is too large", 413);
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) throw new ApiError("request body is too large", 413);
+  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
+    throw new ApiError("request body is too large", 413);
+  }
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -379,9 +692,9 @@ function jsonError(message: string, status: number): Response {
 }
 
 /**
- * Deliberately carries no Access-Control-* header. Every real client reaches this
- * Worker from a CLI, not a browser, so permissive CORS would buy nothing and would
- * hand any page the victim visits a read of their request history.
+ * Deliberately carries no Access-Control-* header. The hosted Companion is
+ * same-origin and every read is signature-authenticated, so permissive CORS
+ * would only hand an unrelated page a new attack surface.
  */
 function secureResponse(
   body: BodyInit | null,
@@ -392,8 +705,11 @@ function secureResponse(
     status,
     headers: {
       "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "Content-Type": contentType,
+      "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
     },
   });
 }
@@ -403,11 +719,11 @@ function unixNow(): number {
 }
 
 class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
     this.name = "ApiError";
   }
 }

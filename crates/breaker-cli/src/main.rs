@@ -1,10 +1,13 @@
-mod web;
+mod app;
+mod integration;
+mod relay;
 
-use breaker_core::{Breaker, BreakerError, Policy, PolicyState, RequestOptions, Result, now};
+use breaker_core::{
+    Agent, Breaker, BreakerError, Policy, PolicyState, RequestOptions, Result, now,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
@@ -23,6 +26,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Open the complete local Breaker experience in your browser.
+    App {
+        /// Print the loopback URL without opening the default browser.
+        #[arg(long)]
+        no_open: bool,
+    },
     Init,
     Identity,
     Partner {
@@ -90,15 +99,10 @@ enum Command {
         #[command(flatten)]
         relay: RelayArgs,
     },
-    Web {
-        #[command(flatten)]
-        relay: RelayArgs,
-        /// Local address for the partner web interface.
-        #[arg(long, default_value = "127.0.0.1:8788")]
-        listen: String,
-    },
-    Install {
-        adapter: Adapter,
+    /// Commands invoked by an installed Codex or Claude hook.
+    Hook {
+        #[command(subcommand)]
+        command: HookCommand,
     },
 }
 
@@ -157,7 +161,7 @@ struct PolicyOptions {
     #[arg(long, value_delimiter = ',')]
     max_schedule: Option<Vec<u32>>,
     #[arg(long)]
-    grant_step: Option<u32>,
+    time_zone: Option<String>,
     #[arg(long)]
     request_expiry_secs: Option<u64>,
     #[arg(long)]
@@ -175,9 +179,36 @@ enum Adapter {
     Codex,
 }
 
+impl From<Adapter> for Agent {
+    fn from(value: Adapter) -> Self {
+        match value {
+            Adapter::Claude => Agent::Claude,
+            Adapter::Codex => Agent::Codex,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum HookCommand {
+    /// Record that the installed integration actually ran.
+    Ping {
+        #[arg(long)]
+        agent: Adapter,
+    },
+    /// Atomically consume one turn before a prompt is forwarded.
+    Consume {
+        #[arg(long)]
+        agent: Adapter,
+    },
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        Err(BreakerError::QuotaExhausted) => {
+            eprintln!("breaker: quota is exhausted; open `breaker app` to ask a partner for help");
+            ExitCode::from(2)
+        }
         Err(error) => {
             eprintln!("breaker: {error}");
             ExitCode::FAILURE
@@ -192,6 +223,7 @@ fn run() -> Result<()> {
     let current_time = now();
 
     match cli.command {
+        Command::App { no_open } => app::serve(&breaker, &home, no_open)?,
         Command::Init => {
             let identity = breaker.init(current_time)?;
             println!("Initialized Breaker at {}", home.display());
@@ -286,7 +318,7 @@ fn run() -> Result<()> {
             let token = request.encode()?;
             println!("{token}");
             if send {
-                web::publish_request(&relay.relay, &token)?;
+                relay::publish_request(&relay.relay, &token)?;
                 println!(
                     "Request published to {}.",
                     relay.relay.trim_end_matches('/')
@@ -295,7 +327,7 @@ fn run() -> Result<()> {
         }
         Command::Inbox { all, relay } => {
             let identity = breaker.identity()?;
-            let entries = web::fetch_inbox(&breaker, &relay.relay, all, current_time)?;
+            let entries = relay::fetch_inbox(&breaker, &relay.relay, all, current_time)?;
             let cache: Vec<_> = entries
                 .iter()
                 .map(|entry| {
@@ -354,12 +386,7 @@ fn run() -> Result<()> {
             // nothing to collect and the whole numbered workflow would still end
             // in copy-and-paste.
             if resolved.from_inbox {
-                web::publish_grant(
-                    &relay.relay,
-                    &grant.payload.request_id,
-                    &token,
-                    &breaker.identity()?,
-                )?;
+                relay::publish_grant(&relay.relay, &grant.payload.request_id, &token)?;
                 println!("Grant published to {}.", relay.relay.trim_end_matches('/'));
             }
         }
@@ -380,7 +407,7 @@ fn run() -> Result<()> {
             } else if local_only {
                 println!("Nothing to do locally: that request is not yours.");
             } else {
-                web::publish_denial(&relay.relay, &requested.payload.request_id, &identity)?;
+                relay::publish_denial(&relay.relay, &requested.payload.request_id, &identity)?;
                 println!("Request denied.");
             }
         }
@@ -389,9 +416,30 @@ fn run() -> Result<()> {
             println!("Grant verified.");
             println!("+{} turns available.", grant.payload.turns);
         }
-        Command::Sync { relay } => web::sync(&breaker, &relay.relay)?,
-        Command::Web { relay, listen } => web::serve(&breaker, &relay.relay, &listen)?,
-        Command::Install { adapter } => install_adapter(&home, adapter)?,
+        Command::Sync { relay } => {
+            let summary = relay::sync(&breaker, &relay.relay)?;
+            for grant in summary.redeemed {
+                println!("Redeemed {} turns for {}.", grant.turns, grant.request_id);
+            }
+            for request_id in summary.denied_request_ids {
+                println!("Request {request_id} was denied.");
+            }
+            if summary.pending > 0 {
+                println!("{} request(s) are still pending.", summary.pending);
+            }
+        }
+        Command::Hook { command } => match command {
+            HookCommand::Ping { agent } => {
+                breaker.mark_hook_ping(agent.into(), current_time)?;
+            }
+            HookCommand::Consume { agent } => {
+                let agent = Agent::from(agent);
+                if breaker.preferences()?.integration(agent).is_none() {
+                    return Err(BreakerError::IntegrationNotInstalled);
+                }
+                breaker.consume_turn(current_time)?;
+            }
+        },
     }
 
     Ok(())
@@ -417,8 +465,8 @@ fn apply_policy_options(policy: &mut Policy, options: PolicyOptions) -> bool {
         policy.max_schedule = value;
         changed = true;
     }
-    if let Some(value) = options.grant_step {
-        policy.grant_step = value;
+    if let Some(value) = options.time_zone {
+        policy.time_zone = value;
         changed = true;
     }
     if let Some(value) = options.request_expiry_secs {
@@ -564,89 +612,4 @@ fn print_status(status: &breaker_core::QuotaStatus) {
     println!("Available: {} turns", status.available_turns);
     println!("Grant round: {}", status.grant_index + 1);
     println!("Grant rounds remaining: {}", status.grants_remaining);
-}
-
-fn install_adapter(home: &Path, adapter: Adapter) -> Result<()> {
-    let name = match adapter {
-        Adapter::Claude => "claude",
-        Adapter::Codex => "codex",
-    };
-    let directory = home.join("adapters").join(name);
-    fs::create_dir_all(&directory)?;
-    let executable = env::current_exe()?;
-    let script = directory.join("pre-prompt");
-    let content = format!(
-        "#!/bin/sh\n# Breaker V0 adapter for {name}. Invoke before forwarding each user turn.\nif output=$( {} --home {} consume 2>&1 ); then\n  exit 0\nfi\nprintf '%s\\n' \"$output\" >&2\nexit 2\n",
-        shell_quote(&executable.to_string_lossy()),
-        shell_quote(&home.to_string_lossy()),
-    );
-    fs::write(&script, content)?;
-    set_executable(&script)?;
-    let instructions = match adapter {
-        Adapter::Claude => format!(
-            "# Breaker adapter for Claude Code\n\nUse the generated `pre-prompt` command as a `UserPromptSubmit` command hook. Claude Code treats exit code 2 as a blocking hook result. The generated settings fragment is in `settings.fragment.json`; merge it into the appropriate Claude Code settings file.\n\nCommand:\n\n`{}`\n",
-            script.display()
-        ),
-        Adapter::Codex => format!(
-            "# Breaker adapter for Codex\n\nMerge `hooks.json` into the Codex hook configuration and enable hooks using the generated `config.fragment.toml`. Then trust the hook from the Codex `/hooks` menu. The command exits 2 when quota is exhausted.\n\nCommand:\n\n`{}`\n",
-            script.display()
-        ),
-    };
-    fs::write(directory.join("README.md"), instructions)?;
-    if matches!(adapter, Adapter::Claude) {
-        let settings = format!(
-            "{{\n  \"hooks\": {{\n    \"UserPromptSubmit\": [\n      {{\n        \"hooks\": [\n          {{\n            \"type\": \"command\",\n            \"command\": {}\n          }}\n        ]\n      }}\n    ]\n  }}\n}}\n",
-            json_string(&script.to_string_lossy())
-        );
-        fs::write(directory.join("settings.fragment.json"), settings)?;
-    } else {
-        let hooks = format!(
-            "{{\n  \"hooks\": {{\n    \"UserPromptSubmit\": [\n      {{\n        \"hooks\": [\n          {{\n            \"type\": \"command\",\n            \"command\": {},\n            \"timeout\": 10\n          }}\n        ]\n      }}\n    ]\n  }}\n}}\n",
-            json_string(&script.to_string_lossy())
-        );
-        fs::write(directory.join("hooks.json"), hooks)?;
-        fs::write(
-            directory.join("config.fragment.toml"),
-            "[features]\nhooks = true\n",
-        )?;
-    }
-    println!("Installed {name} adapter check at {}", script.display());
-    println!(
-        "See {} for integration instructions.",
-        directory.join("README.md").display()
-    );
-    Ok(())
-}
-
-fn set_executable(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn json_string(value: &str) -> String {
-    let mut output = String::with_capacity(value.len() + 2);
-    output.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            character if character.is_control() => {
-                output.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => output.push(character),
-        }
-    }
-    output.push('"');
-    output
 }

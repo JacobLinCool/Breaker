@@ -138,107 +138,88 @@ The installer verifies the release checksum and installs to `$HOME/.local/bin`.
 Windows users can download the `.zip` asset from
 [GitHub Releases](https://github.com/JacobLinCool/Breaker/releases).
 
-Create an identity and show its public key:
+Start the complete local application:
 
 ```console
-breaker init
-breaker identity
+breaker app
 ```
 
-Set a concrete daily policy before scheduling any partner additions:
+Breaker binds a random loopback port and opens the browser. Use
+`breaker app --no-open` only when you want to copy the local URL yourself.
 
-```console
-breaker policy set \
-  --base-turns 30 \
-  --max-schedule 20,10,5 \
-  --grant-step 5
+The first-run guide asks for:
+
+1. your display name and language;
+2. a daily allowance, IANA time zone, and checkpoint schedule;
+3. at least one trusted partner, paired with a ten-minute signed code or QR;
+4. a Codex or Claude integration, previewed before it is backed up and merged.
+
+The application says **Protection active** only after the policy exists, a
+partner is authorized, the hook is installed, and that hook has actually sent a
+ping. Codex requires one final approval from `/hooks` for an unmanaged user
+hook; Breaker never bypasses that trust step. See the
+[OpenAI Hooks documentation](https://learn.chatgpt.com/docs/hooks).
+
+The ordinary workflow stays in the browser. The home screen shows remaining
+turns, the reset in the policy's local time zone, the current checkpoint,
+integration health, and one recommended next action.
+
+### When the allowance is gone
+
+Open **Ask**, choose an authorized partner, and either write a reason or choose
+“I’ll explain privately.” In relay mode the reason is readable by the relay
+operator; the UI says so before sending. Breaker publishes, polls, verifies, and
+redeems a grant locally. A signed denial is also verified locally, after which
+you may immediately ask someone else.
+
+Direct exchange is a first-class offline mode:
+
+```text
+requester copies BRREQ1 once → partner reviews in Inbox
+partner copies BRGRANT1 once → requester verifies in Ask
+or partner copies BRDENY1 once → requester verifies the decline in Ask
 ```
 
-Exchange public keys with two or three people you trust, then add them locally:
+There is no silent fallback between relay and direct exchange.
 
-```console
-breaker partner add <alice-public-key> --name alice
-breaker partner add <bob-public-key> --name bob
-breaker partner list
-```
+### Decide from a phone
 
-The first partner takes effect immediately. Later additions wait out the policy
-relaxation delay, so configure partners before you need them. Make other policy
-edits before adding a later partner; an immediate edit discards a pending
-relaxation and reports that action.
+The optional **Breaker Companion** is an installable PWA served from the same
+Cloudflare origin as the relay. A trusted partner pairs the phone in advance,
+then can receive a generic notification, open the verified request, and grant or
+decline without using a computer.
 
-Generate the integration artifacts for your agent:
+The phone has its own non-exportable device key; it never receives the desktop
+private key and cannot change desktop policy, consume quota, install hooks, or
+redeem a grant. Notification payloads contain no names, reasons, quota, policy
+ids, public keys, grant amounts, or signed tokens. Those fields are fetched only
+after the App opens and are verified locally before display.
 
-```console
-breaker install codex
-# or: breaker install claude
-```
+On iPhone and iPad, add the Companion to the Home Screen, open it from there,
+then tap **Enable notifications**. Notification permission is never requested on
+page load.
 
-The command prints the path to generated instructions. For Codex, merge the
-generated hook and config fragments, enable hooks, and trust the hook from the
-`/hooks` menu. Breaker does not overwrite your existing agent configuration.
+### Advanced CLI
 
-Check your quota at any time:
+Low-level commands remain available for automation and diagnosis:
 
 ```console
 breaker status
-```
-
----
-
-## Using a checkpoint
-
-### Manual exchange
-
-After the quota is exhausted, create a signed request:
-
-```console
 breaker request --to alice --reason "one more architecture pass"
-# BRREQ1-...
-```
-
-Send the `BRREQ1-...` token over Signal, LINE, Slack, email, AirDrop, or any other
-channel. The partner verifies it and decides:
-
-```console
 breaker inspect BRREQ1-...
 breaker grant BRREQ1-... --turns 5
-# BRGRANT1-...
-```
-
-To refuse a manual request, the partner sends no grant and tells the requester,
-who cancels the local request with `breaker deny BRREQ1-...`. To continue, send
-the grant token back to the requester:
-
-```console
 breaker redeem BRGRANT1-...
-# Grant verified.
-# +5 turns available.
+breaker sync --relay https://relay.example/
+breaker hook ping --agent codex
+breaker hook consume --agent codex
 ```
 
-### Choose a transport
+`hook ping` records that an installed integration actually ran. Only
+`hook consume` atomically subtracts quota. The App's Integration Manager writes
+the user-level hook configuration directly; fragment-based `breaker install`
+and `breaker web` no longer exist in v0.2.
 
-| Workflow | Best for | Commands |
-| --- | --- | --- |
-| Manual | Offline use and direct conversation | `request`, `inspect`, `grant`, `redeem` |
-| Relay | Removing copy-and-paste friction | `request --send`, `inbox`, `grant`, `sync` |
-| Web | Reviewing requests in a local partner UI | `breaker web` |
-
-For relay use, point `BREAKER_RELAY` at a deployment. A requester publishes with
-`request --send`; the partner runs `inbox` and grants a numbered entry; the
-requester runs `sync`. Numbered entries always refer to the last locally stored
-inbox listing.
-
-If a request is unanswered, it expires without consuming a grant round. The
-requester can cancel it immediately and ask another configured partner:
-
-```console
-breaker deny <your-own-BRREQ1-token>
-breaker request --to bob --reason "..."
-```
-
-See [Protocol](docs/PROTOCOL.md) for the full request, grant, relay, and web
-flows.
+See [Policy](docs/POLICY.md) and [Protocol](docs/PROTOCOL.md) for the full rules.
 
 ---
 
@@ -299,13 +280,25 @@ pnpm d1:migrate:local
 pnpm dev
 ```
 
+This starts the relay API and Companion PWA together. `pnpm build` produces the
+static deployment assets, while `pnpm deploy:dry-run` validates the complete
+Worker bundle without changing Cloudflare.
+
+For a production deployment, create the D1 database and VAPID keys once, save
+the values as Cloudflare and GitHub secrets, then run `pnpm deploy`. The command
+applies remote migrations before publishing the Worker. Follow the complete
+[Cloudflare deployment guide](docs/CLOUDFLARE.md); no private value belongs in
+`wrangler.jsonc` or source control.
+
 Run the project gates before submitting changes:
 
 ```console
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+pnpm build
 pnpm typecheck
 pnpm test
+pnpm deploy:dry-run
 ```
 
 To recreate the recorded Codex flow, install `breaker`, `codex`, `vhs`, and
@@ -324,5 +317,7 @@ Maple Mono NF, then follow the [demo instructions](demo/breaker-codex/README.md)
   risks
 - [Reliability](docs/RELIABILITY.md) — persistence, availability, and failure
   behavior
+- [Cloudflare deployment](docs/CLOUDFLARE.md) — D1, VAPID, CI secrets, dashboard,
+  migrations, and production verification
 - [Research references](docs/references/socially-mediated-self-regulation.md) —
   evidence and open questions behind the social-checkpoint mechanism

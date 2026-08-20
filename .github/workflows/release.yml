@@ -58,6 +58,14 @@ jobs:
       - name: Test relay
         run: pnpm run test
 
+      - name: Build Companion PWA
+        run: pnpm run build
+
+      - name: Validate Cloudflare bundle
+        env:
+          WRANGLER_LOG_PATH: /tmp/breaker-wrangler.log
+        run: pnpm exec wrangler deploy --dry-run
+
   build:
     name: Build ${{ matrix.target }}
     needs: verify-version

@@ -90,4 +90,22 @@ pub enum BreakerError {
     EmptyGrantSchedule,
     #[error("policy field `{0}` is invalid")]
     InvalidPolicyField(&'static str),
+    #[error("preferences field `{0}` is invalid")]
+    InvalidPreferences(&'static str),
+    #[error("display name is empty, too long, or contains unsafe characters")]
+    InvalidDisplayName,
+    #[error(
+        "relay URL must be HTTPS or loopback HTTP and contain no credentials, path, query, or fragment"
+    )]
+    InvalidRelayUrl,
+    #[error("pairing code has expired or is not active yet")]
+    PairingExpired,
+    #[error("the selected agent integration has not been installed")]
+    IntegrationNotInstalled,
+    #[error("agent integration error: {0}")]
+    Integration(String),
+    #[error("agent configuration changed after the preview; review a new plan before applying")]
+    IntegrationPreviewChanged,
+    #[error("initial setup has already established policy or partner state")]
+    InitialSetupComplete,
 }

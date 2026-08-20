@@ -1,12 +1,14 @@
 const REQUEST_PREFIX = "BRREQ1-";
 const GRANT_PREFIX = "BRGRANT1-";
+const PAIRING_PREFIX = "BRPAIR1-";
 const PUBLIC_KEY_PREFIX = "brpk_";
 const SIGNATURE_LENGTH = 64;
 const MAX_TEXT_LENGTH = 4096;
 const MAX_REASON_BYTES = 4096;
-const REQUEST_ARITY_V1 = 11;
-const REQUEST_ARITY_V2 = 12;
+const REQUEST_ARITY = 12;
 const GRANT_ARITY = 11;
+const PAIRING_ARITY = 6;
+const PAIRING_TTL_SECS = 10 * 60;
 
 /// Control characters and Unicode bidi overrides. A reason is read by a human who
 /// decides on it, so text that can render differently from what was signed — a
@@ -46,6 +48,15 @@ export interface GrantPayload {
   expires_at: number;
 }
 
+export interface PairingPayload {
+  version: number;
+  pairing_id: string;
+  public_key: string;
+  display_name: string;
+  issued_at: number;
+  expires_at: number;
+}
+
 export type RelayReadScope = "INBOX" | "SYNC" | "REQUEST";
 
 interface DecodedToken<T> {
@@ -62,6 +73,22 @@ interface CborValue {
 
 export function encodeRelayDenyMessage(requestId: string): Uint8Array {
   return textEncoder.encode(`BRRELAY1-DENY:${requestId}`);
+}
+
+export function encodeRelayPushMessage(
+  action: "SUBSCRIBE" | "UNSUBSCRIBE",
+  partner: string,
+  endpointHash: string,
+  timestamp: string,
+): Uint8Array {
+  validatePublicKey(partner);
+  if (!/^[a-f0-9]{64}$/.test(endpointHash)) {
+    throw new ProtocolError("push endpoint hash must be lowercase SHA-256 hex");
+  }
+  if (!/^\d{1,15}$/.test(timestamp)) {
+    throw new ProtocolError("push timestamp must be Unix seconds");
+  }
+  return textEncoder.encode(`BRRELAY1-PUSH-${action}:${partner}:${endpointHash}:${timestamp}`);
 }
 
 /**
@@ -95,6 +122,163 @@ export async function verifyGrantToken(token: string): Promise<DecodedToken<Gran
   return decoded;
 }
 
+export async function verifyGrantForRequest(
+  token: string,
+  request: RequestPayload,
+): Promise<DecodedToken<GrantPayload>> {
+  validateRequestPayload(request);
+  const decoded = await verifyGrantToken(token);
+  const grant = decoded.payload;
+  if (
+    grant.request_id !== request.request_id ||
+    grant.requester !== request.requester ||
+    grant.issuer !== request.partner ||
+    grant.policy_id !== request.policy_id ||
+    grant.period_start !== request.period_start ||
+    grant.grant_index !== request.grant_index
+  ) {
+    throw new ProtocolError("grant does not match its request");
+  }
+  if (grant.turns > request.max_turns) {
+    throw new ProtocolError("grant exceeds the request maximum");
+  }
+  if (
+    grant.issued_at < request.issued_at ||
+    grant.issued_at >= request.expires_at ||
+    grant.expires_at > grant.issued_at + request.grant_expiry_secs
+  ) {
+    throw new ProtocolError("grant timing does not match its request");
+  }
+  return decoded;
+}
+
+export async function verifyRelayDenial(
+  request: RequestPayload,
+  partner: string,
+  signatureText: string,
+): Promise<void> {
+  validateRequestPayload(request);
+  if (partner !== request.partner) throw new ProtocolError("denial partner does not match its request");
+  const signature = decodeSignature(signatureText);
+  if (!(await verifyRelaySignature(partner, encodeRelayDenyMessage(request.request_id), signature))) {
+    throw new ProtocolError("denial signature is invalid");
+  }
+}
+
+export async function verifyPairingToken(token: string): Promise<DecodedToken<PairingPayload>> {
+  const decoded = decodePairingToken(token);
+  validatePairingPayload(decoded.payload);
+  if (!(await verifyEd25519(decoded.payload.public_key, decoded.payloadBytes, decoded.signature))) {
+    throw new ProtocolError("pairing signature is invalid");
+  }
+  return decoded;
+}
+
+export async function publicKeyText(key: CryptoKey): Promise<string> {
+  if (key.type !== "public" || key.algorithm.name !== "Ed25519") {
+    throw new ProtocolError("expected an Ed25519 public key");
+  }
+  const bytes = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+  if (bytes.length !== 32) throw new ProtocolError("public key must contain 32 bytes");
+  return `${PUBLIC_KEY_PREFIX}${bytesToBase64Url(bytes)}`;
+}
+
+export async function createPairingToken(
+  publicKey: string,
+  privateKey: CryptoKey,
+  displayName: string,
+  now: number,
+  pairingId = randomId("pair_"),
+): Promise<string> {
+  const payload: PairingPayload = {
+    version: 1,
+    pairing_id: pairingId,
+    public_key: publicKey,
+    display_name: displayName,
+    issued_at: now,
+    expires_at: now + PAIRING_TTL_SECS,
+  };
+  validatePairingPayload(payload);
+  const payloadBytes = encodeCborArray([
+    payload.version,
+    payload.pairing_id,
+    payload.public_key,
+    payload.display_name,
+    payload.issued_at,
+    payload.expires_at,
+  ]);
+  return await signToken(PAIRING_PREFIX, payloadBytes, privateKey);
+}
+
+export async function createGrantToken(
+  request: RequestPayload,
+  issuer: string,
+  privateKey: CryptoKey,
+  turns: number,
+  issuedAt: number,
+  grantId = randomId("gr_"),
+): Promise<string> {
+  validateRequestPayload(request);
+  if (request.partner !== issuer) throw new ProtocolError("device is not the designated partner");
+  if (issuedAt < request.issued_at || issuedAt >= request.expires_at) {
+    throw new ProtocolError("request has expired");
+  }
+  if (!Number.isSafeInteger(turns) || turns < 1 || turns > request.max_turns) {
+    throw new ProtocolError(`turns must be between 1 and ${request.max_turns}`);
+  }
+  const payload: GrantPayload = {
+    version: 1,
+    grant_id: grantId,
+    request_id: request.request_id,
+    requester: request.requester,
+    issuer,
+    policy_id: request.policy_id,
+    period_start: request.period_start,
+    grant_index: request.grant_index,
+    turns,
+    issued_at: issuedAt,
+    expires_at: issuedAt + request.grant_expiry_secs,
+  };
+  validateGrantPayload(payload);
+  const payloadBytes = encodeCborArray([
+    payload.version,
+    payload.grant_id,
+    payload.request_id,
+    payload.requester,
+    payload.issuer,
+    payload.policy_id,
+    payload.period_start,
+    payload.grant_index,
+    payload.turns,
+    payload.issued_at,
+    payload.expires_at,
+  ]);
+  return await signToken(GRANT_PREFIX, payloadBytes, privateKey);
+}
+
+export async function signRelayMessage(privateKey: CryptoKey, message: Uint8Array): Promise<string> {
+  assertSigningKey(privateKey);
+  const signature = await crypto.subtle.sign("Ed25519", privateKey, toArrayBuffer(message));
+  return bytesToBase64Url(new Uint8Array(signature));
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", textEncoder.encode(value)));
+  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function pairingFingerprint(publicKey: string): Promise<string> {
+  validatePublicKey(publicKey);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", textEncoder.encode(publicKey)));
+  return [...digest.slice(0, 6)]
+    .reduce<string[]>((groups, byte, index) => {
+      if (index % 2 === 0) groups.push("");
+      groups[groups.length - 1] += byte.toString(16).padStart(2, "0").toUpperCase();
+      return groups;
+    }, [])
+    .join(" ");
+}
+
 export async function verifyRelaySignature(
   publicKey: string,
   message: Uint8Array,
@@ -125,13 +309,7 @@ export class ProtocolError extends Error {
 function decodeRequestToken(token: string): DecodedToken<RequestPayload> {
   const decoded = decodeToken(token, REQUEST_PREFIX);
   const reader = new CborReader(decoded.payloadBytes);
-  const count = reader.readArrayHeader();
-  if (count !== REQUEST_ARITY_V1 && count !== REQUEST_ARITY_V2) {
-    throw new ProtocolError(
-      `request payload must contain ${REQUEST_ARITY_V1} or ${REQUEST_ARITY_V2} CBOR elements`,
-    );
-  }
-  const values = reader.readValues(count);
+  const values = reader.readArray(REQUEST_ARITY);
   reader.assertDone();
   const payload: RequestPayload = {
     version: uint(values, 0),
@@ -145,16 +323,10 @@ function decodeRequestToken(token: string): DecodedToken<RequestPayload> {
     grant_expiry_secs: uint(values, 8),
     issued_at: uint(values, 9),
     expires_at: uint(values, 10),
-    reason: count === REQUEST_ARITY_V2 ? text(values, 11) : "",
+    reason: text(values, 11),
   };
-  // Pin version to arity in both directions. Without this, a 12-element payload
-  // claiming version 1 would be re-encoded as 11 elements by the Rust side and
-  // fail with an opaque signature error instead of a clear protocol error.
-  const expected = count === REQUEST_ARITY_V2 ? 2 : 1;
-  if (payload.version !== expected) {
-    throw new ProtocolError(
-      `request version ${payload.version} does not match its ${count}-element payload`,
-    );
+  if (payload.version !== 2) {
+    throw new ProtocolError(`unsupported request version ${payload.version}`);
   }
   return { ...decoded, payload };
 }
@@ -181,6 +353,24 @@ function decodeGrantToken(token: string): DecodedToken<GrantPayload> {
     throw new ProtocolError(`unsupported grant version ${payload.version}`);
   }
   return { ...decoded, payload };
+}
+
+function decodePairingToken(token: string): DecodedToken<PairingPayload> {
+  const decoded = decodeToken(token, PAIRING_PREFIX);
+  const reader = new CborReader(decoded.payloadBytes);
+  const values = reader.readArray(PAIRING_ARITY);
+  reader.assertDone();
+  return {
+    ...decoded,
+    payload: {
+      version: uint(values, 0),
+      pairing_id: text(values, 1),
+      public_key: text(values, 2),
+      display_name: text(values, 3),
+      issued_at: uint(values, 4),
+      expires_at: uint(values, 5),
+    },
+  };
 }
 
 function validateRequestPayload(payload: RequestPayload): void {
@@ -216,6 +406,25 @@ function validateGrantPayload(payload: GrantPayload): void {
   validateUnsigned(payload.expires_at, "expires_at");
   if (payload.expires_at <= payload.issued_at) {
     throw new ProtocolError("grant expiry must be after issuance");
+  }
+}
+
+function validatePairingPayload(payload: PairingPayload): void {
+  if (payload.version !== 1 || !payload.pairing_id.startsWith("pair_")) {
+    throw new ProtocolError("invalid pairing payload");
+  }
+  validateTextFields(payload.pairing_id, payload.public_key, payload.display_name);
+  if (payload.display_name.trim() !== payload.display_name || DISALLOWED_TEXT.test(payload.display_name)) {
+    throw new ProtocolError("display name contains unsafe text");
+  }
+  decodePublicKey(payload.public_key);
+  validateUnsigned(payload.issued_at, "issued_at");
+  validateUnsigned(payload.expires_at, "expires_at");
+  if (
+    payload.expires_at <= payload.issued_at ||
+    payload.expires_at - payload.issued_at > PAIRING_TTL_SECS
+  ) {
+    throw new ProtocolError("invalid pairing expiry");
   }
 }
 
@@ -322,6 +531,80 @@ function decodePublicKey(publicKey: string): Uint8Array {
     throw new ProtocolError("public key must contain 32 bytes");
   }
   return bytes;
+}
+
+async function signToken(prefix: string, payloadBytes: Uint8Array, privateKey: CryptoKey): Promise<string> {
+  assertSigningKey(privateKey);
+  const signature = new Uint8Array(
+    await crypto.subtle.sign("Ed25519", privateKey, toArrayBuffer(payloadBytes)),
+  );
+  if (signature.length !== SIGNATURE_LENGTH) throw new ProtocolError("invalid Ed25519 signature");
+  return `${prefix}${bytesToBase64Url(concatBytes(payloadBytes, signature))}`;
+}
+
+function assertSigningKey(key: CryptoKey): void {
+  if (key.type !== "private" || key.algorithm.name !== "Ed25519" || !key.usages.includes("sign")) {
+    throw new ProtocolError("expected an Ed25519 signing key");
+  }
+}
+
+function randomId(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return `${prefix}${bytesToBase64Url(bytes)}`;
+}
+
+function encodeCborArray(values: Array<number | string>): Uint8Array {
+  return concatBytes(encodeCborHead(4, values.length), ...values.map(encodeCborValue));
+}
+
+function encodeCborValue(value: number | string): Uint8Array {
+  if (typeof value === "string") {
+    const bytes = textEncoder.encode(value);
+    return concatBytes(encodeCborHead(3, bytes.length), bytes);
+  }
+  validateUnsigned(value, "CBOR integer");
+  return encodeCborHead(0, value);
+}
+
+function encodeCborHead(major: number, value: number): Uint8Array {
+  if (!Number.isSafeInteger(value) || value < 0) throw new ProtocolError("invalid CBOR value");
+  const prefix = major << 5;
+  if (value < 24) return Uint8Array.of(prefix | value);
+  if (value <= 0xff) return Uint8Array.of(prefix | 24, value);
+  if (value <= 0xffff) return Uint8Array.of(prefix | 25, value >> 8, value & 0xff);
+  if (value <= 0xffff_ffff) {
+    return Uint8Array.of(
+      prefix | 26,
+      Math.floor(value / 0x1000000) & 0xff,
+      Math.floor(value / 0x10000) & 0xff,
+      Math.floor(value / 0x100) & 0xff,
+      value & 0xff,
+    );
+  }
+  const bytes = new Uint8Array(9);
+  bytes[0] = prefix | 27;
+  let remaining = BigInt(value);
+  for (let index = 8; index >= 1; index -= 1) {
+    bytes[index] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return bytes;
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const output = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    output.set(part, offset);
+    offset += part.length;
+  }
+  return output;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 class CborReader {

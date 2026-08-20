@@ -7,18 +7,33 @@ use std::io::Cursor;
 
 const REQUEST_PREFIX: &str = "BRREQ1-";
 const GRANT_PREFIX: &str = "BRGRANT1-";
+const DENIAL_PREFIX: &str = "BRDENY1-";
 const SIGNATURE_LEN: usize = 64;
 
-/// Requests carry a `reason` from version 2 onward. Grants stay at version 1:
+/// Requests use version 2 and always carry the `reason` slot. Grants stay at version 1:
 /// a grant is already bound to its request by `request_id`, and `redeem_grant`
 /// re-checks the locally stored request, so echoing the reason back would only
 /// create a second copy that can disagree with the first.
 const REQUEST_VERSION: u8 = 2;
 const GRANT_VERSION: u8 = 1;
+const DENIAL_VERSION: u8 = 1;
 
 const MAX_TEXT_BYTES: usize = 4096;
 /// Counted in UTF-8 bytes so the Rust and TypeScript limits are the same rule.
 pub const MAX_REASON_BYTES: usize = 4096;
+
+pub fn relay_deny_message(request_id: &str) -> String {
+    format!("BRRELAY1-DENY:{request_id}")
+}
+
+pub fn relay_push_message(
+    action: &str,
+    partner: &str,
+    endpoint_hash: &str,
+    timestamp: &str,
+) -> String {
+    format!("BRRELAY1-PUSH-{action}:{partner}:{endpoint_hash}:{timestamp}")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -39,9 +54,7 @@ pub struct RequestPayload {
     pub grant_expiry_secs: u64,
     pub issued_at: u64,
     pub expires_at: u64,
-    /// Empty means "no reason given". `serde(default)` is load-bearing: this
-    /// struct also deserializes relay JSON, which may come from an older relay.
-    #[serde(default)]
+    /// Empty means "no reason given".
     pub reason: String,
 }
 
@@ -79,25 +92,24 @@ pub struct GrantPayload {
     pub expires_at: u64,
 }
 
-#[derive(Serialize)]
-struct RequestWireV1<'a>(
-    u8,
-    &'a str,
-    &'a str,
-    &'a str,
-    &'a str,
-    u64,
-    u32,
-    u32,
-    u64,
-    u64,
-    u64,
-);
+/// A portable proof that the named partner declined a specific request.
+/// The signature deliberately uses the same `BRRELAY1-DENY` message as the
+/// relay flow, so transport does not change what the partner attests to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Denial {
+    pub payload: DenialPayload,
+    signature: [u8; SIGNATURE_LEN],
+}
 
-/// `reason` is appended last so positions 0..10 are byte-identical between the
-/// two versions, which is what lets both decoders share their positional reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DenialPayload {
+    pub version: u8,
+    pub request_id: String,
+    pub partner: String,
+}
+
 #[derive(Serialize)]
-struct RequestWireV2<'a>(
+struct RequestWire<'a>(
     u8,
     &'a str,
     &'a str,
@@ -128,22 +140,7 @@ struct GrantWire<'a>(
 );
 
 #[derive(Deserialize)]
-struct RequestWireV1Owned(
-    u8,
-    String,
-    String,
-    String,
-    String,
-    u64,
-    u32,
-    u32,
-    u64,
-    u64,
-    u64,
-);
-
-#[derive(Deserialize)]
-struct RequestWireV2Owned(
+struct RequestWireOwned(
     u8,
     String,
     String,
@@ -172,6 +169,12 @@ struct GrantWireOwned(
     u64,
     u64,
 );
+
+#[derive(Serialize)]
+struct DenialWire<'a>(u8, &'a str, &'a str);
+
+#[derive(Deserialize)]
+struct DenialWireOwned(u8, String, String);
 
 impl Request {
     pub fn create(identity: &Identity, spec: RequestSpec) -> Result<Self> {
@@ -291,58 +294,82 @@ impl Grant {
     }
 }
 
+impl Denial {
+    pub fn create(partner: &Identity, request_id: &str) -> Result<Self> {
+        let payload = DenialPayload {
+            version: DENIAL_VERSION,
+            request_id: request_id.to_owned(),
+            partner: partner.public_key.clone(),
+        };
+        validate_denial_payload(&payload)?;
+        Ok(Self {
+            signature: partner.sign(relay_deny_message(request_id).as_bytes()),
+            payload,
+        })
+    }
+
+    pub fn encode(&self) -> Result<String> {
+        encode_token(
+            DENIAL_PREFIX,
+            &encode_denial_payload(&self.payload)?,
+            &self.signature,
+        )
+    }
+
+    pub fn decode(token: &str) -> Result<Self> {
+        let (payload_bytes, signature) = decode_token(DENIAL_PREFIX, token)?;
+        let wire: DenialWireOwned = from_reader(Cursor::new(payload_bytes.as_slice()))
+            .map_err(|error| BreakerError::CborDecode(error.to_string()))?;
+        let payload = DenialPayload {
+            version: wire.0,
+            request_id: wire.1,
+            partner: wire.2,
+        };
+        if payload.version != DENIAL_VERSION {
+            return Err(BreakerError::InvalidToken(format!(
+                "unsupported denial version {}",
+                payload.version
+            )));
+        }
+        validate_denial_payload(&payload)?;
+        Ok(Self { payload, signature })
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        Identity::verify(
+            &self.payload.partner,
+            relay_deny_message(&self.payload.request_id).as_bytes(),
+            &self.signature,
+        )
+    }
+
+    pub fn signature(&self) -> &[u8; SIGNATURE_LEN] {
+        &self.signature
+    }
+}
+
 fn decode_request_payload(bytes: &[u8]) -> Result<RequestPayload> {
-    // Try the longer arity first: an 11-element array cannot satisfy a 12-tuple,
-    // so the fallback is unambiguous. Version is then pinned to arity in both
-    // directions, otherwise a 12-element payload claiming version 1 would
-    // re-encode as 11 elements and fail as an opaque signature error.
-    let payload = match from_reader::<RequestWireV2Owned, _>(Cursor::new(bytes)) {
-        Ok(wire) => {
-            if wire.0 != 2 {
-                return Err(BreakerError::InvalidToken(format!(
-                    "request version {} does not match its 12-element payload",
-                    wire.0
-                )));
-            }
-            RequestPayload {
-                version: wire.0,
-                request_id: wire.1,
-                requester: wire.2,
-                partner: wire.3,
-                policy_id: wire.4,
-                period_start: wire.5,
-                grant_index: wire.6,
-                max_turns: wire.7,
-                grant_expiry_secs: wire.8,
-                issued_at: wire.9,
-                expires_at: wire.10,
-                reason: wire.11,
-            }
-        }
-        Err(_) => {
-            let wire: RequestWireV1Owned = from_reader(Cursor::new(bytes))
-                .map_err(|error| BreakerError::CborDecode(error.to_string()))?;
-            if wire.0 != 1 {
-                return Err(BreakerError::InvalidToken(format!(
-                    "request version {} does not match its 11-element payload",
-                    wire.0
-                )));
-            }
-            RequestPayload {
-                version: wire.0,
-                request_id: wire.1,
-                requester: wire.2,
-                partner: wire.3,
-                policy_id: wire.4,
-                period_start: wire.5,
-                grant_index: wire.6,
-                max_turns: wire.7,
-                grant_expiry_secs: wire.8,
-                issued_at: wire.9,
-                expires_at: wire.10,
-                reason: String::new(),
-            }
-        }
+    let wire: RequestWireOwned = from_reader(Cursor::new(bytes))
+        .map_err(|error| BreakerError::CborDecode(error.to_string()))?;
+    if wire.0 != REQUEST_VERSION {
+        return Err(BreakerError::InvalidToken(format!(
+            "unsupported request version {}",
+            wire.0
+        )));
+    }
+    let payload = RequestPayload {
+        version: wire.0,
+        request_id: wire.1,
+        requester: wire.2,
+        partner: wire.3,
+        policy_id: wire.4,
+        period_start: wire.5,
+        grant_index: wire.6,
+        max_turns: wire.7,
+        grant_expiry_secs: wire.8,
+        issued_at: wire.9,
+        expires_at: wire.10,
+        reason: wire.11,
     };
     validate_request_payload(&payload)?;
     Ok(payload)
@@ -351,47 +378,24 @@ fn decode_request_payload(bytes: &[u8]) -> Result<RequestPayload> {
 fn encode_request_payload(payload: &RequestPayload) -> Result<Vec<u8>> {
     validate_request_payload(payload)?;
     let mut bytes = Vec::new();
-    let outcome = match payload.version {
-        1 => into_writer(
-            &RequestWireV1(
-                payload.version,
-                &payload.request_id,
-                &payload.requester,
-                &payload.partner,
-                &payload.policy_id,
-                payload.period_start,
-                payload.grant_index,
-                payload.max_turns,
-                payload.grant_expiry_secs,
-                payload.issued_at,
-                payload.expires_at,
-            ),
-            &mut bytes,
+    into_writer(
+        &RequestWire(
+            payload.version,
+            &payload.request_id,
+            &payload.requester,
+            &payload.partner,
+            &payload.policy_id,
+            payload.period_start,
+            payload.grant_index,
+            payload.max_turns,
+            payload.grant_expiry_secs,
+            payload.issued_at,
+            payload.expires_at,
+            &payload.reason,
         ),
-        2 => into_writer(
-            &RequestWireV2(
-                payload.version,
-                &payload.request_id,
-                &payload.requester,
-                &payload.partner,
-                &payload.policy_id,
-                payload.period_start,
-                payload.grant_index,
-                payload.max_turns,
-                payload.grant_expiry_secs,
-                payload.issued_at,
-                payload.expires_at,
-                &payload.reason,
-            ),
-            &mut bytes,
-        ),
-        other => {
-            return Err(BreakerError::InvalidToken(format!(
-                "unsupported request version {other}"
-            )));
-        }
-    };
-    outcome.map_err(|error| BreakerError::CborEncode(error.to_string()))?;
+        &mut bytes,
+    )
+    .map_err(|error| BreakerError::CborEncode(error.to_string()))?;
     Ok(bytes)
 }
 
@@ -415,18 +419,28 @@ fn encode_grant_payload(payload: &GrantPayload) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn encode_denial_payload(payload: &DenialPayload) -> Result<Vec<u8>> {
+    validate_denial_payload(payload)?;
+    let mut bytes = Vec::new();
+    into_writer(
+        &DenialWire(payload.version, &payload.request_id, &payload.partner),
+        &mut bytes,
+    )
+    .map_err(|error| BreakerError::CborEncode(error.to_string()))?;
+    Ok(bytes)
+}
+
 fn validate_request_payload(payload: &RequestPayload) -> Result<()> {
+    if payload.version != REQUEST_VERSION {
+        return Err(BreakerError::InvalidToken(format!(
+            "unsupported request version {}",
+            payload.version
+        )));
+    }
     validate_text(&payload.request_id, "request_id")?;
     validate_text(&payload.requester, "requester")?;
     validate_text(&payload.partner, "partner")?;
     validate_text(&payload.policy_id, "policy_id")?;
-    // A version 1 payload has nowhere to put a reason, so signing one would
-    // silently drop the text the partner is meant to read.
-    if payload.version == 1 && !payload.reason.is_empty() {
-        return Err(BreakerError::InvalidToken(
-            "version 1 requests cannot carry a reason".to_owned(),
-        ));
-    }
     validate_reason(&payload.reason)
 }
 
@@ -436,6 +450,11 @@ fn validate_grant_payload(payload: &GrantPayload) -> Result<()> {
     validate_text(&payload.requester, "requester")?;
     validate_text(&payload.issuer, "issuer")?;
     validate_text(&payload.policy_id, "policy_id")
+}
+
+fn validate_denial_payload(payload: &DenialPayload) -> Result<()> {
+    validate_text(&payload.request_id, "request_id")?;
+    validate_text(&payload.partner, "partner")
 }
 
 fn validate_text(value: &str, field: &'static str) -> Result<()> {
@@ -533,27 +552,28 @@ mod tests {
     }
 
     #[test]
-    fn version_1_payloads_still_decode_and_verify() {
+    fn version_1_request_payloads_are_rejected() {
         let identity = Identity::generate();
-        let mut request = Request::create(&identity, spec("")).expect("create");
-        // Re-sign the same payload in the legacy 11-element shape.
-        request.payload.version = 1;
-        let bytes = encode_request_payload(&request.payload).expect("encode v1");
-        assert_eq!(bytes[0], 0x8b, "v1 payloads are an 11-element CBOR array");
-        let request = Request {
-            signature: identity.sign(&bytes),
-            payload: request.payload,
-        };
-        let decoded = Request::decode(&request.encode().expect("encode")).expect("decode");
-        decoded.verify().expect("verify");
-        assert_eq!(decoded.payload.version, 1);
-        assert!(decoded.payload.reason.is_empty());
-    }
+        let partner = Identity::generate().public_key;
+        let legacy = (
+            1_u8,
+            "req_legacy",
+            identity.public_key.as_str(),
+            partner.as_str(),
+            "brpol_test",
+            1_700_000_000_u64,
+            0_u32,
+            20_u32,
+            600_u64,
+            1_700_000_001_u64,
+            1_700_000_601_u64,
+        );
+        let mut bytes = Vec::new();
+        into_writer(&legacy, &mut bytes).expect("encode legacy request");
+        let token = encode_token(REQUEST_PREFIX, &bytes, &identity.sign(&bytes)).expect("token");
+        assert!(Request::decode(&token).is_err());
 
-    #[test]
-    fn a_version_1_payload_cannot_carry_a_reason() {
-        let identity = Identity::generate();
-        let mut request = Request::create(&identity, spec("please")).expect("create");
+        let mut request = Request::create(&identity, spec("please")).expect("create v2");
         request.payload.version = 1;
         assert!(matches!(
             encode_request_payload(&request.payload),
@@ -588,16 +608,46 @@ mod tests {
         assert!(tampered.verify().is_err());
     }
 
+    #[test]
+    fn portable_denials_round_trip_and_bind_partner_and_request() {
+        let partner = Identity::generate();
+        let denial = Denial::create(&partner, "req_manual_denial").expect("create denial");
+        let token = denial.encode().expect("encode denial");
+        let decoded = Denial::decode(&token).expect("decode denial");
+        decoded.verify().expect("verify denial");
+        assert_eq!(decoded.payload.request_id, "req_manual_denial");
+        assert_eq!(decoded.payload.partner, partner.public_key);
+
+        let mut tampered = decoded;
+        tampered.payload.request_id = "req_other".to_owned();
+        assert!(tampered.verify().is_err());
+    }
+
     /// Rust encodes these tokens; the TypeScript relay decodes them independently
     /// with a hand-written CBOR reader. Nothing else in the build binds the two
     /// implementations together, so the vectors are the contract between them.
     /// Regenerate with `BREAKER_UPDATE_VECTORS=1 cargo test -p breaker-core`.
     #[test]
     fn protocol_vectors_match_the_committed_file() {
+        use crate::pairing::{PairingCode, PairingPayload};
         use std::fmt::Write as _;
 
         let requester = Identity::from_secret([7_u8; 32]);
         let partner = Identity::from_secret([11_u8; 32]);
+
+        let pairing = PairingCode::from_payload(
+            &partner,
+            PairingPayload {
+                version: 1,
+                pairing_id: "pair_vector000000001".to_owned(),
+                public_key: partner.public_key.clone(),
+                display_name: "Alex 林".to_owned(),
+                issued_at: 1_700_000_042,
+                expires_at: 1_700_000_642,
+            },
+        )
+        .expect("pairing vector");
+        let pairing_bytes = pairing.payload_bytes().expect("pairing payload bytes");
 
         let base = RequestPayload {
             version: 2,
@@ -629,13 +679,6 @@ mod tests {
             ));
         };
 
-        push_request(
-            "request-v1-no-reason",
-            RequestPayload {
-                version: 1,
-                ..base.clone()
-            },
-        );
         push_request("request-v2-empty-reason", base.clone());
         push_request(
             "request-v2-with-reason",
@@ -670,6 +713,23 @@ mod tests {
             hex(&grant_bytes),
         ));
 
+        let denial_payload = DenialPayload {
+            version: 1,
+            request_id: base.request_id.clone(),
+            partner: partner.public_key.clone(),
+        };
+        let denial_bytes = encode_denial_payload(&denial_payload).expect("encode denial vector");
+        let denial = Denial {
+            signature: partner.sign(relay_deny_message(&base.request_id).as_bytes()),
+            payload: denial_payload,
+        };
+        cases.push((
+            "denial-v1".to_owned(),
+            "denial".to_owned(),
+            denial.encode().expect("encode denial token"),
+            hex(&denial_bytes),
+        ));
+
         // The BRRELAY1-* literals are duplicated between Rust and TypeScript with
         // nothing else holding them in agreement.
         let mut relay = Vec::new();
@@ -692,6 +752,26 @@ mod tests {
             (
                 "request",
                 format!("BRRELAY1-REQUEST:{}:1700000042", base.request_id),
+                &partner,
+            ),
+            (
+                "push-subscribe",
+                relay_push_message(
+                    "SUBSCRIBE",
+                    &partner.public_key,
+                    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "1700000042",
+                ),
+                &partner,
+            ),
+            (
+                "push-unsubscribe",
+                relay_push_message(
+                    "UNSUBSCRIBE",
+                    &partner.public_key,
+                    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "1700000042",
+                ),
                 &partner,
             ),
         ] {
@@ -718,6 +798,12 @@ mod tests {
             document,
             "  \"partnerPublicKey\": \"{}\",",
             partner.public_key
+        );
+        let _ = writeln!(
+            document,
+            "  \"pairing\": {{ \"token\": \"{}\", \"payloadHex\": \"{}\" }},",
+            pairing.encode().expect("pairing token"),
+            hex(&pairing_bytes),
         );
         document.push_str("  \"tokens\": [\n");
         for (index, (name, kind, token, payload_hex)) in cases.iter().enumerate() {

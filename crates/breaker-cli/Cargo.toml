@@ -13,11 +13,16 @@ path = "src/main.rs"
 base64.workspace = true
 breaker-core = { path = "../breaker-core" }
 clap.workspace = true
+image.workspace = true
+qrcode.workspace = true
+rqrr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tiny_http.workspace = true
 toml.workspace = true
 ureq.workspace = true
+webbrowser.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

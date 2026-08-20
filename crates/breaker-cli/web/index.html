@@ -3,45 +3,35 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- Substituted once at startup by the CLI. Only a response that already
-         passed the Host check can carry it, which is what keeps a rebound
-         origin from simply reading the token out of this page. -->
     <meta name="breaker-session" content="__BREAKER_SESSION__" />
-    <title>Breaker partner inbox</title>
+    <meta name="theme-color" content="#f3efe6" />
+    <title>Breaker</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <main class="shell">
-      <header class="hero">
-        <p class="eyebrow">LOCAL PARTNER CONSOLE</p>
-        <h1>Breaker inbox</h1>
-        <p class="lede">Review requests through the relay. Grants are signed by this CLI and never by the Worker.</p>
-      </header>
-
-      <section class="identity card">
-        <div>
-          <p class="label">Partner identity</p>
-          <code id="identity">Loading…</code>
-          <p class="muted small">
-            Every field below is decoded from the request's own signature, not from the relay.
-          </p>
+    <a class="skip-link" href="#view">Skip to content</a>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Primary navigation">
+        <div class="brand" aria-label="Breaker">
+          <span class="brand-mark" aria-hidden="true">B</span>
+          <span>Breaker</span>
         </div>
-        <button id="refresh" class="secondary">Refresh inbox</button>
-      </section>
+        <div id="protection-badge" class="protection-badge" aria-live="polite"></div>
+        <nav id="side-navigation" class="navigation"></nav>
+        <button id="language-button" class="language-button" type="button"></button>
+      </aside>
 
-      <section class="card">
-        <div class="section-heading">
-          <div>
-            <p class="label">Requests</p>
-            <h2>Waiting for your decision</h2>
-          </div>
-          <span id="updated" class="muted"></span>
-        </div>
-        <div id="requests" class="requests"><p class="muted">Loading…</p></div>
-      </section>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="compact-brand"><span class="brand-mark" aria-hidden="true">B</span> Breaker</div>
+          <button id="mobile-language-button" class="language-button" type="button"></button>
+        </header>
+        <main id="view" class="view" tabindex="-1" aria-busy="true"></main>
+      </div>
 
-      <p id="error" class="error" role="alert"></p>
-    </main>
+      <nav id="bottom-navigation" class="bottom-navigation" aria-label="Primary navigation"></nav>
+    </div>
+    <div id="live-region" class="visually-hidden" role="status" aria-live="polite"></div>
     <script src="/app.js" defer></script>
   </body>
 </html>

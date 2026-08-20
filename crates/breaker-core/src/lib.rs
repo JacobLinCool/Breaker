@@ -1,15 +1,25 @@
 mod contacts;
 mod crypto;
 mod error;
+mod pairing;
 mod policy;
+mod preferences;
 mod protocol;
 mod store;
 
 pub use contacts::{Contact, Contacts};
 pub use crypto::{Identity, PublicKeyText, random_secret};
 pub use error::{BreakerError, Result};
+pub use pairing::{DEFAULT_PAIRING_TTL_SECS, PairingCode, PairingPayload};
 pub use policy::{MAX_PARTNERS, PendingPolicy, Period, Policy, PolicyState, PolicyUpdate};
-pub use protocol::{Grant, GrantPayload, MAX_REASON_BYTES, Request, RequestPayload, RequestSpec};
+pub use preferences::{
+    Agent, IntegrationStatus, Locale, MAX_DISPLAY_NAME_BYTES, Preferences, PreferredTransport,
+    validate_display_name, validate_relay_url,
+};
+pub use protocol::{
+    Denial, DenialPayload, Grant, GrantPayload, MAX_REASON_BYTES, Request, RequestPayload,
+    RequestSpec, relay_deny_message, relay_push_message,
+};
 pub use store::{QuotaStatus, StateStore};
 
 /// Everything the caller may choose when opening a request. Grouped into a struct
@@ -82,6 +92,14 @@ impl Breaker {
         Ok(update)
     }
 
+    pub fn configure_initial_policy(&self, policy: Policy) -> Result<PolicyState> {
+        self.store.replace_initial_policy(policy)?;
+        let mut preferences = self.store.load_preferences()?;
+        preferences.policy_configured = true;
+        self.store.save_preferences(&preferences)?;
+        self.store.load_policy_state()
+    }
+
     pub fn partners(&self, now: u64) -> Result<Vec<PublicKeyText>> {
         Ok(self.policy_state(now)?.active.partners)
     }
@@ -136,6 +154,51 @@ impl Breaker {
         self.store.load_contacts()
     }
 
+    pub fn preferences(&self) -> Result<Preferences> {
+        self.store.load_preferences()
+    }
+
+    pub fn set_preferences(&self, preferences: &Preferences) -> Result<()> {
+        self.store.save_preferences(preferences)
+    }
+
+    pub fn create_pairing_code(&self, now: u64) -> Result<PairingCode> {
+        let identity = self.store.load_identity()?;
+        let preferences = self.store.load_preferences()?;
+        PairingCode::create(&identity, &preferences.display_name, now)
+    }
+
+    /// Importing a pairing code only creates a local contact. Trusting that
+    /// contact to authorize requests remains an explicit `add_partner` action.
+    pub fn import_pairing_code(&self, token: &str, now: u64) -> Result<PairingCode> {
+        let pairing = PairingCode::decode(token)?;
+        pairing.inspect(now)?;
+        if pairing.payload.public_key == self.store.load_identity()?.public_key {
+            return Err(BreakerError::InvalidToken(
+                "cannot pair this identity with itself".to_owned(),
+            ));
+        }
+        self.add_contact(&pairing.payload.display_name, &pairing.payload.public_key)?;
+        Ok(pairing)
+    }
+
+    pub fn record_integration_install(&self, integration: IntegrationStatus) -> Result<()> {
+        let mut preferences = self.store.load_preferences()?;
+        preferences.upsert_integration(integration);
+        self.store.save_preferences(&preferences)
+    }
+
+    pub fn mark_hook_ping(&self, agent: Agent, now: u64) -> Result<()> {
+        let mut preferences = self.store.load_preferences()?;
+        let integration = preferences
+            .integrations
+            .iter_mut()
+            .find(|integration| integration.agent == agent)
+            .ok_or(BreakerError::IntegrationNotInstalled)?;
+        integration.last_ping_at = Some(now);
+        self.store.save_preferences(&preferences)
+    }
+
     pub fn add_contact(&self, nickname: &str, public_key: &str) -> Result<Contacts> {
         let mut contacts = self.store.load_contacts()?;
         contacts.upsert(nickname, public_key)?;
@@ -180,7 +243,7 @@ impl Breaker {
             });
         }
 
-        let period_start = policy.period_start(now);
+        let period_start = policy.period_start(now)?;
         let grant_index = self.store.next_grant_index(period_start)?;
         let max_turns = policy
             .max_schedule
@@ -214,6 +277,17 @@ impl Breaker {
             },
         )?;
         self.store.record_request(&request, &request.encode()?)?;
+        Ok(request)
+    }
+
+    pub fn latest_request(&self, now: u64) -> Result<Option<(Request, String)>> {
+        let policy = self.policy_state(now)?.active;
+        self.store.latest_request(policy.period_start(now)?, now)
+    }
+
+    pub fn cancel_request(&self, request_id: &str, now: u64) -> Result<Request> {
+        let request = self.store.request_by_id(request_id)?;
+        self.deny_request(&request.encode()?, now)?;
         Ok(request)
     }
 
@@ -291,7 +365,7 @@ impl Breaker {
         if grant.payload.policy_id != policy.id()? {
             return Err(BreakerError::PolicyMismatch);
         }
-        let period_start = policy.period_start(now);
+        let period_start = policy.period_start(now)?;
         if grant.payload.period_start != period_start {
             return Err(BreakerError::PeriodMismatch);
         }
@@ -335,6 +409,50 @@ impl Breaker {
         let request = self.inspect_request(token, now)?;
         self.store
             .mark_request_denied_if_present(&request.payload.request_id)
+    }
+
+    /// Verify the proof carried by a relay denial before mutating local state.
+    /// The relay's `status` field is never sufficient evidence by itself.
+    pub fn apply_relay_denial(
+        &self,
+        request_token: &str,
+        partner: &str,
+        signature: &[u8; 64],
+    ) -> Result<Request> {
+        let identity = self.store.load_identity()?;
+        let request = self.verify_request(request_token)?;
+        if request.payload.requester != identity.public_key {
+            return Err(BreakerError::WrongRequester);
+        }
+        if request.payload.partner != partner {
+            return Err(BreakerError::WrongPartner);
+        }
+        Identity::verify(
+            partner,
+            relay_deny_message(&request.payload.request_id).as_bytes(),
+            signature,
+        )?;
+        let local = self.store.request_by_id(&request.payload.request_id)?;
+        if local != request {
+            return Err(BreakerError::RequestMismatch);
+        }
+        self.store
+            .mark_request_denied_if_present(&request.payload.request_id)?;
+        Ok(request)
+    }
+
+    /// Apply a partner-signed denial received through the formal direct
+    /// exchange flow. The portable proof carries the same signature used by a
+    /// relay denial; only the transport envelope differs.
+    pub fn apply_denial(&self, token: &str) -> Result<Request> {
+        let denial = Denial::decode(token)?;
+        denial.verify()?;
+        let request = self.store.request_by_id(&denial.payload.request_id)?;
+        self.apply_relay_denial(
+            &request.encode()?,
+            &denial.payload.partner,
+            denial.signature(),
+        )
     }
 
     pub fn consume_turn(&self, now: u64) -> Result<QuotaStatus> {
@@ -789,27 +907,113 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_single_partner_policy_is_migrated_on_read() {
+    fn pairing_import_creates_a_contact_without_authorizing_it() {
+        let root = tempdir().expect("tempdir");
+        let (partner, partner_identity) = partner_at(root.path(), "partner");
+        let mut partner_preferences = partner.preferences().expect("preferences");
+        partner_preferences.display_name = "Alice".to_owned();
+        partner
+            .set_preferences(&partner_preferences)
+            .expect("name partner");
+        let token = partner
+            .create_pairing_code(T0)
+            .expect("pairing")
+            .encode()
+            .expect("encode");
+
+        let requester = Breaker::open(root.path().join("pairing-requester")).expect("open");
+        requester.init(T0).expect("init");
+        requester
+            .import_pairing_code(&token, T0 + 1)
+            .expect("import");
+        assert_eq!(
+            requester
+                .contacts()
+                .expect("contacts")
+                .public_key_for("Alice"),
+            Some(partner_identity.public_key.as_str())
+        );
+        assert!(requester.partners(T0 + 1).expect("partners").is_empty());
+
+        requester
+            .add_partner(partner_identity.public_key.clone(), T0 + 2)
+            .expect("explicit authorization");
+        assert_eq!(
+            requester.partners(T0 + 2).expect("partners"),
+            vec![partner_identity.public_key]
+        );
+    }
+
+    #[test]
+    fn relay_denial_only_applies_with_the_partner_proof() {
+        let root = tempdir().expect("tempdir");
+        let (_partner, partner_identity) = partner_at(root.path(), "denial-partner");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("request");
+        let token = request.encode().expect("encode");
+        let mut invalid = partner_identity.sign(b"not the denial message");
+        assert!(
+            requester
+                .apply_relay_denial(&token, &partner_identity.public_key, &invalid)
+                .is_err()
+        );
+        invalid.fill(0);
+        assert!(
+            requester
+                .apply_relay_denial(&token, &partner_identity.public_key, &invalid)
+                .is_err()
+        );
+        let signature =
+            partner_identity.sign(relay_deny_message(&request.payload.request_id).as_bytes());
+        requester
+            .apply_relay_denial(&token, &partner_identity.public_key, &signature)
+            .expect("verified denial");
+        requester
+            .create_request(RequestOptions::default(), T0 + 3)
+            .expect("replacement after denial");
+    }
+
+    #[test]
+    fn a_direct_denial_is_verified_before_the_request_changes_state() {
+        let root = tempdir().expect("tempdir");
+        let (_partner, partner_identity) = partner_at(root.path(), "direct-denial-partner");
+        let requester = paired(root.path(), &[&partner_identity], vec![3]);
+        let request = requester
+            .create_request(RequestOptions::default(), T0 + 2)
+            .expect("request");
+        let denial = Denial::create(&partner_identity, &request.payload.request_id)
+            .expect("create denial")
+            .encode()
+            .expect("encode denial");
+
+        requester.apply_denial(&denial).expect("apply denial");
+        assert_eq!(
+            requester
+                .latest_request(T0 + 3)
+                .expect("latest")
+                .expect("request")
+                .1,
+            "denied"
+        );
+        requester
+            .create_request(RequestOptions::default(), T0 + 3)
+            .expect("replacement after denial");
+    }
+
+    #[test]
+    fn a_legacy_policy_is_rejected_instead_of_silently_migrated() {
         let root = tempdir().expect("tempdir");
         let home = root.path().join("legacy");
         let breaker = Breaker::open(&home).expect("open");
         breaker.init(T0).expect("init");
-        let partner = Identity::generate().public_key;
-        // Exactly the shape written before partners became a list.
-        let legacy = format!(
-            "[active]\nversion = 1\nbase_turns = 30\nperiod = \"daily\"\ngrant_step = 5\n\
-             max_schedule = [20, 10, 5]\npartner_public_key = \"{partner}\"\n\
+        let legacy = "[active]\nversion = 1\nbase_turns = 30\nperiod = \"daily\"\n\
+             grant_step = 5\nmax_schedule = [20, 10, 5]\npartners = []\n\
              request_expiry_secs = 600\ngrant_expiry_secs = 600\n\
-             policy_relaxation_delay_secs = 86400\n"
-        );
+             policy_relaxation_delay_secs = 86400\nmax_requests_per_period = 10\n";
         std::fs::write(home.join("policy.toml"), legacy).expect("write legacy policy");
-
-        let policy = breaker.policy_state(T0).expect("load legacy policy").active;
-        assert_eq!(policy.partners, vec![partner]);
-        assert_eq!(
-            policy.max_requests_per_period, 10,
-            "the new field falls back to its default"
-        );
+        assert!(breaker.policy_state(T0).is_err());
     }
 
     #[test]

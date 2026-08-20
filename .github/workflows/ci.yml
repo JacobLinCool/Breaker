@@ -57,3 +57,45 @@ jobs:
 
       - name: Test relay
         run: pnpm run test
+
+      - name: Build Companion PWA
+        run: pnpm run build
+
+      - name: Validate Cloudflare bundle
+        env:
+          WRANGLER_LOG_PATH: /tmp/breaker-wrangler.log
+        run: pnpm exec wrangler deploy --dry-run
+
+  deploy:
+    name: Deploy Cloudflare
+    needs: [rust, relay]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 11.20.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply D1 migrations and deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          WRANGLER_LOG_PATH: /tmp/breaker-wrangler.log
+        run: pnpm run deploy:ci

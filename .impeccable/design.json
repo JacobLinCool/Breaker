@@ -1,0 +1,212 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-08-20T23:12:41Z",
+  "title": "Design System: Breaker",
+  "extensions": {
+    "colorMeta": {
+      "canvas": { "role": "neutral", "displayName": "Warm Canvas", "canonical": "#f3efe6", "tonalRamp": ["oklch(18% 0.012 84)", "oklch(29% 0.012 84)", "oklch(40% 0.012 84)", "oklch(52% 0.012 84)", "oklch(64% 0.012 84)", "oklch(76% 0.012 84)", "oklch(87% 0.012 84)", "oklch(95% 0.012 84)"] },
+      "surface": { "role": "neutral", "displayName": "Paper Surface", "canonical": "#fffaf1", "tonalRamp": ["oklch(18% 0.013 85)", "oklch(29% 0.013 85)", "oklch(40% 0.013 85)", "oklch(52% 0.013 85)", "oklch(64% 0.013 85)", "oklch(76% 0.013 85)", "oklch(87% 0.013 85)", "oklch(95% 0.013 85)"] },
+      "surface-raised": { "role": "neutral", "displayName": "Raised Paper", "canonical": "#fffdf8", "tonalRamp": ["oklch(18% 0.007 86)", "oklch(29% 0.007 86)", "oklch(40% 0.007 86)", "oklch(52% 0.007 86)", "oklch(64% 0.007 86)", "oklch(76% 0.007 86)", "oklch(87% 0.007 86)", "oklch(95% 0.007 86)"] },
+      "ink": { "role": "neutral", "displayName": "Green-Black Ink", "canonical": "#20312c", "tonalRamp": ["oklch(18% 0.030 165)", "oklch(29% 0.030 165)", "oklch(40% 0.030 165)", "oklch(52% 0.030 165)", "oklch(64% 0.030 165)", "oklch(76% 0.030 165)", "oklch(87% 0.030 165)", "oklch(95% 0.030 165)"] },
+      "ink-soft": { "role": "neutral", "displayName": "Soft Sage Ink", "canonical": "#596861", "tonalRamp": ["oklch(18% 0.027 166)", "oklch(29% 0.027 166)", "oklch(40% 0.027 166)", "oklch(52% 0.027 166)", "oklch(64% 0.027 166)", "oklch(76% 0.027 166)", "oklch(87% 0.027 166)", "oklch(95% 0.027 166)"] },
+      "line": { "role": "neutral", "displayName": "Hairline Sand", "canonical": "#d8d1c3", "tonalRamp": ["oklch(18% 0.018 84)", "oklch(29% 0.018 84)", "oklch(40% 0.018 84)", "oklch(52% 0.018 84)", "oklch(64% 0.018 84)", "oklch(76% 0.018 84)", "oklch(87% 0.018 84)", "oklch(95% 0.018 84)"] },
+      "line-strong": { "role": "neutral", "displayName": "Strong Sand", "canonical": "#b8b0a2", "tonalRamp": ["oklch(18% 0.019 84)", "oklch(29% 0.019 84)", "oklch(40% 0.019 84)", "oklch(52% 0.019 84)", "oklch(64% 0.019 84)", "oklch(76% 0.019 84)", "oklch(87% 0.019 84)", "oklch(95% 0.019 84)"] },
+      "accent": { "role": "primary", "displayName": "Calm Evergreen", "canonical": "#2f6757", "tonalRamp": ["oklch(18% 0.065 165)", "oklch(29% 0.065 165)", "oklch(40% 0.065 165)", "oklch(52% 0.065 165)", "oklch(64% 0.065 165)", "oklch(76% 0.065 165)", "oklch(87% 0.065 165)", "oklch(95% 0.065 165)"] },
+      "accent-hover": { "role": "primary", "displayName": "Deep Evergreen", "canonical": "#245346", "tonalRamp": ["oklch(18% 0.060 165)", "oklch(29% 0.060 165)", "oklch(40% 0.060 165)", "oklch(52% 0.060 165)", "oklch(64% 0.060 165)", "oklch(76% 0.060 165)", "oklch(87% 0.060 165)", "oklch(95% 0.060 165)"] },
+      "accent-soft": { "role": "primary", "displayName": "Mist Green", "canonical": "#dfece5", "tonalRamp": ["oklch(18% 0.025 160)", "oklch(29% 0.025 160)", "oklch(40% 0.025 160)", "oklch(52% 0.025 160)", "oklch(64% 0.025 160)", "oklch(76% 0.025 160)", "oklch(87% 0.025 160)", "oklch(95% 0.025 160)"] },
+      "caution": { "role": "secondary", "displayName": "Warm Caution Brown", "canonical": "#8a5c32", "tonalRamp": ["oklch(18% 0.085 61)", "oklch(29% 0.085 61)", "oklch(40% 0.085 61)", "oklch(52% 0.085 61)", "oklch(64% 0.085 61)", "oklch(76% 0.085 61)", "oklch(87% 0.085 61)", "oklch(95% 0.085 61)"] },
+      "caution-soft": { "role": "secondary", "displayName": "Soft Sand", "canonical": "#f2e5d5", "tonalRamp": ["oklch(18% 0.035 73)", "oklch(29% 0.035 73)", "oklch(40% 0.035 73)", "oklch(52% 0.035 73)", "oklch(64% 0.035 73)", "oklch(76% 0.035 73)", "oklch(87% 0.035 73)", "oklch(95% 0.035 73)"] },
+      "danger": { "role": "tertiary", "displayName": "Muted Consequence Red", "canonical": "#9a4338", "tonalRamp": ["oklch(18% 0.112 27)", "oklch(29% 0.112 27)", "oklch(40% 0.112 27)", "oklch(52% 0.112 27)", "oklch(64% 0.112 27)", "oklch(76% 0.112 27)", "oklch(87% 0.112 27)", "oklch(95% 0.112 27)"] },
+      "danger-soft": { "role": "tertiary", "displayName": "Pale Consequence Red", "canonical": "#f6e1dc", "tonalRamp": ["oklch(18% 0.032 29)", "oklch(29% 0.032 29)", "oklch(40% 0.032 29)", "oklch(52% 0.032 29)", "oklch(64% 0.032 29)", "oklch(76% 0.032 29)", "oklch(87% 0.032 29)", "oklch(95% 0.032 29)"] },
+      "focus": { "role": "tertiary", "displayName": "Verification Blue", "canonical": "#176c91", "tonalRamp": ["oklch(18% 0.092 227)", "oklch(29% 0.092 227)", "oklch(40% 0.092 227)", "oklch(52% 0.092 227)", "oklch(64% 0.092 227)", "oklch(76% 0.092 227)", "oklch(87% 0.092 227)", "oklch(95% 0.092 227)"] },
+      "white": { "role": "neutral", "displayName": "Control White", "canonical": "#ffffff", "tonalRamp": ["oklch(18% 0 0)", "oklch(29% 0 0)", "oklch(40% 0 0)", "oklch(52% 0 0)", "oklch(64% 0 0)", "oklch(76% 0 0)", "oklch(87% 0 0)", "oklch(95% 0 0)"] },
+      "sidebar": { "role": "neutral", "displayName": "Sidebar Parchment", "canonical": "#ede8dd", "tonalRamp": ["oklch(18% 0.015 82)", "oklch(29% 0.015 82)", "oklch(40% 0.015 82)", "oklch(52% 0.015 82)", "oklch(64% 0.015 82)", "oklch(76% 0.015 82)", "oklch(87% 0.015 82)", "oklch(95% 0.015 82)"] },
+      "quota-track": { "role": "neutral", "displayName": "Quota Track Sand", "canonical": "#e7e0d4", "tonalRamp": ["oklch(18% 0.016 78)", "oklch(29% 0.016 78)", "oklch(40% 0.016 78)", "oklch(52% 0.016 78)", "oklch(64% 0.016 78)", "oklch(76% 0.016 78)", "oklch(87% 0.016 78)", "oklch(95% 0.016 78)"] },
+      "secondary-action": { "role": "neutral", "displayName": "Secondary Action Sand", "canonical": "#e8e1d6", "tonalRamp": ["oklch(18% 0.016 76)", "oklch(29% 0.016 76)", "oklch(40% 0.016 76)", "oklch(52% 0.016 76)", "oklch(64% 0.016 76)", "oklch(76% 0.016 76)", "oklch(87% 0.016 76)", "oklch(95% 0.016 76)"] },
+      "field-hover": { "role": "neutral", "displayName": "Field Hover Sage", "canonical": "#8f978f", "tonalRamp": ["oklch(18% 0.014 150)", "oklch(29% 0.014 150)", "oklch(40% 0.014 150)", "oklch(52% 0.014 150)", "oklch(64% 0.014 150)", "oklch(76% 0.014 150)", "oklch(87% 0.014 150)", "oklch(95% 0.014 150)"] },
+      "caution-ink": { "role": "secondary", "displayName": "Notice Brown", "canonical": "#67411f", "tonalRamp": ["oklch(18% 0.078 62)", "oklch(29% 0.078 62)", "oklch(40% 0.078 62)", "oklch(52% 0.078 62)", "oklch(64% 0.078 62)", "oklch(76% 0.078 62)", "oklch(87% 0.078 62)", "oklch(95% 0.078 62)"] },
+      "caution-tag-ink": { "role": "secondary", "displayName": "Pending Brown", "canonical": "#704820", "tonalRamp": ["oklch(18% 0.080 64)", "oklch(29% 0.080 64)", "oklch(40% 0.080 64)", "oklch(52% 0.080 64)", "oklch(64% 0.080 64)", "oklch(76% 0.080 64)", "oklch(87% 0.080 64)", "oklch(95% 0.080 64)"] },
+      "neutral-status": { "role": "neutral", "displayName": "Neutral Status Paper", "canonical": "#ebe6dc", "tonalRamp": ["oklch(18% 0.014 80)", "oklch(29% 0.014 80)", "oklch(40% 0.014 80)", "oklch(52% 0.014 80)", "oklch(64% 0.014 80)", "oklch(76% 0.014 80)", "oklch(87% 0.014 80)", "oklch(95% 0.014 80)"] },
+      "code-ink": { "role": "neutral", "displayName": "Inline Code Brown", "canonical": "#5e452d", "tonalRamp": ["oklch(18% 0.045 64)", "oklch(29% 0.045 64)", "oklch(40% 0.045 64)", "oklch(52% 0.045 64)", "oklch(64% 0.045 64)", "oklch(76% 0.045 64)", "oklch(87% 0.045 64)", "oklch(95% 0.045 64)"] },
+      "manual-token-ink": { "role": "neutral", "displayName": "Manual Token Brown", "canonical": "#4d3d2b", "tonalRamp": ["oklch(18% 0.035 67)", "oklch(29% 0.035 67)", "oklch(40% 0.035 67)", "oklch(52% 0.035 67)", "oklch(64% 0.035 67)", "oklch(76% 0.035 67)", "oklch(87% 0.035 67)", "oklch(95% 0.035 67)"] },
+      "camera-surface": { "role": "neutral", "displayName": "Camera Green-Black", "canonical": "#1e2825", "tonalRamp": ["oklch(18% 0.020 165)", "oklch(29% 0.020 165)", "oklch(40% 0.020 165)", "oklch(52% 0.020 165)", "oklch(64% 0.020 165)", "oklch(76% 0.020 165)", "oklch(87% 0.020 165)", "oklch(95% 0.020 165)"] },
+      "success-ink": { "role": "primary", "displayName": "Success Evergreen Ink", "canonical": "#245243", "tonalRamp": ["oklch(18% 0.058 160)", "oklch(29% 0.058 160)", "oklch(40% 0.058 160)", "oklch(52% 0.058 160)", "oklch(64% 0.058 160)", "oklch(76% 0.058 160)", "oklch(87% 0.058 160)", "oklch(95% 0.058 160)"] },
+      "error-ink": { "role": "tertiary", "displayName": "Error Consequence Ink", "canonical": "#762f28", "tonalRamp": ["oklch(18% 0.098 27)", "oklch(29% 0.098 27)", "oklch(40% 0.098 27)", "oklch(52% 0.098 27)", "oklch(64% 0.098 27)", "oklch(76% 0.098 27)", "oklch(87% 0.098 27)", "oklch(95% 0.098 27)"] },
+      "reason-surface": { "role": "neutral", "displayName": "Reason Paper", "canonical": "#f1ece2", "tonalRamp": ["oklch(18% 0.013 79)", "oklch(29% 0.013 79)", "oklch(40% 0.013 79)", "oklch(52% 0.013 79)", "oklch(64% 0.013 79)", "oklch(76% 0.013 79)", "oklch(87% 0.013 79)", "oklch(95% 0.013 79)"] },
+      "reason-ink": { "role": "neutral", "displayName": "Reason Sage Ink", "canonical": "#394a44", "tonalRamp": ["oklch(18% 0.025 165)", "oklch(29% 0.025 165)", "oklch(40% 0.025 165)", "oklch(52% 0.025 165)", "oklch(64% 0.025 165)", "oklch(76% 0.025 165)", "oklch(87% 0.025 165)", "oklch(95% 0.025 165)"] },
+      "code-surface": { "role": "neutral", "displayName": "Verified Code Surface", "canonical": "#252f2c", "tonalRamp": ["oklch(18% 0.020 165)", "oklch(29% 0.020 165)", "oklch(40% 0.020 165)", "oklch(52% 0.020 165)", "oklch(64% 0.020 165)", "oklch(76% 0.020 165)", "oklch(87% 0.020 165)", "oklch(95% 0.020 165)"] },
+      "code-text": { "role": "neutral", "displayName": "Verified Code Text", "canonical": "#edf3ef", "tonalRamp": ["oklch(18% 0.012 155)", "oklch(29% 0.012 155)", "oklch(40% 0.012 155)", "oklch(52% 0.012 155)", "oklch(64% 0.012 155)", "oklch(76% 0.012 155)", "oklch(87% 0.012 155)", "oklch(95% 0.012 155)"] },
+      "token-surface": { "role": "neutral", "displayName": "Signed Token Paper", "canonical": "#eee8dd", "tonalRamp": ["oklch(18% 0.015 78)", "oklch(29% 0.015 78)", "oklch(40% 0.015 78)", "oklch(52% 0.015 78)", "oklch(64% 0.015 78)", "oklch(76% 0.015 78)", "oklch(87% 0.015 78)", "oklch(95% 0.015 78)"] },
+      "skeleton-highlight": { "role": "neutral", "displayName": "Skeleton Highlight", "canonical": "#f8f3ea", "tonalRamp": ["oklch(18% 0.012 79)", "oklch(29% 0.012 79)", "oklch(40% 0.012 79)", "oklch(52% 0.012 79)", "oklch(64% 0.012 79)", "oklch(76% 0.012 79)", "oklch(87% 0.012 79)", "oklch(95% 0.012 79)"] },
+      "inverse-text": { "role": "neutral", "displayName": "Inverse Decision Text", "canonical": "#edf2ee", "tonalRamp": ["oklch(18% 0.011 158)", "oklch(29% 0.011 158)", "oklch(40% 0.011 158)", "oklch(52% 0.011 158)", "oklch(64% 0.011 158)", "oklch(76% 0.011 158)", "oklch(87% 0.011 158)", "oklch(95% 0.011 158)"] },
+      "inverse-text-soft": { "role": "neutral", "displayName": "Soft Inverse Decision Text", "canonical": "#cdd8d3", "tonalRamp": ["oklch(18% 0.019 162)", "oklch(29% 0.019 162)", "oklch(40% 0.019 162)", "oklch(52% 0.019 162)", "oklch(64% 0.019 162)", "oklch(76% 0.019 162)", "oklch(87% 0.019 162)", "oklch(95% 0.019 162)"] },
+      "inverse-line": { "role": "neutral", "displayName": "Inverse Decision Line", "canonical": "#82948c", "tonalRamp": ["oklch(18% 0.028 162)", "oklch(29% 0.028 162)", "oklch(40% 0.028 162)", "oklch(52% 0.028 162)", "oklch(64% 0.028 162)", "oklch(76% 0.028 162)", "oklch(87% 0.028 162)", "oklch(95% 0.028 162)"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Quota Display", "purpose": "The consolidated remaining-turn count only; use tabular numerals." },
+      "headline": { "displayName": "Route Headline", "purpose": "One orienting page title per route." },
+      "title": { "displayName": "Task Title", "purpose": "Panels, decisions, and the single next action." },
+      "body": { "displayName": "Operational Body", "purpose": "Instructions, state, and recovery language." },
+      "label": { "displayName": "Control Label", "purpose": "Fields, actions, navigation, and compact metadata." },
+      "mono": { "displayName": "Verified Data", "purpose": "Signed tokens, fingerprints, receipts, hashes, and keys only." },
+      "brand": { "displayName": "Wide Brand", "purpose": "Breaker wordmark in the desktop side rail." },
+      "compact-brand": { "displayName": "Compact Brand", "purpose": "Brand mark and narrow-screen top bar." },
+      "subheading": { "displayName": "Compact Task Heading", "purpose": "Third-level headings inside tasks and notices." },
+      "supporting": { "displayName": "Supporting Copy", "purpose": "Hints, technical support text, and compact metadata." },
+      "micro": { "displayName": "Micro Marker", "purpose": "Setup markers and the smallest semantic labels." },
+      "mobile-nav": { "displayName": "Mobile Navigation", "purpose": "Labels in the fixed five-item bottom navigation." },
+      "headline-mobile": { "displayName": "Mobile Route Headline", "purpose": "Fixed narrow-screen route-title size." },
+      "protection-detail": { "displayName": "Protection Detail", "purpose": "Supporting state inside the navigation protection badge." },
+      "protection-title": { "displayName": "Protection Title", "purpose": "Primary state inside the navigation protection badge." },
+      "choice-copy": { "displayName": "Choice Explanation", "purpose": "Short explanation beneath a relay or direct-exchange choice." },
+      "companion-headline": { "displayName": "Companion Route Headline", "purpose": "Phone-first Inbox, Pairing, and Settings headings." },
+      "companion-title": { "displayName": "Companion Task Title", "purpose": "Verified request, pairing, settings, and decision headings." },
+      "companion-body": { "displayName": "Companion Operational Body", "purpose": "Instructions, recovery, and verified request meaning." },
+      "companion-brand": { "displayName": "Companion Brand", "purpose": "Persistent safe-area-aware top bar." },
+      "companion-nav": { "displayName": "Companion Navigation", "purpose": "Three labelled persistent destinations on narrow screens." }
+    },
+    "shadows": [
+      { "name": "ambient-raised", "value": "0 18px 40px rgba(49, 40, 28, 0.09)", "purpose": "The primary quota surface and completed setup surface." },
+      { "name": "selected-navigation", "value": "0 5px 16px rgba(57, 46, 31, 0.07)", "purpose": "The current route in desktop side navigation." },
+      { "name": "floating-navigation", "value": "0 14px 34px rgba(49, 40, 28, 0.16)", "purpose": "The fixed narrow-screen bottom navigation." }
+    ],
+    "motion": [
+      { "name": "route-settle", "value": "360ms cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "One opacity-and-7px settle after a route renders." },
+      { "name": "busy-spin", "value": "700ms linear infinite", "purpose": "Spinner on the one disabled control performing an operation." },
+      { "name": "companion-skeleton", "value": "1.7s ease-in-out infinite", "purpose": "The bounded loading placeholder before Inbox or notification state resolves." },
+      { "name": "reduced-motion", "value": "0.01ms one iteration", "purpose": "Removes route and busy motion when reduced motion is requested." }
+    ],
+    "breakpoints": [
+      { "name": "navigation-collapse", "value": "880px" },
+      { "name": "single-column-actions", "value": "620px" },
+      { "name": "companion-single-column", "value": "580px" },
+      { "name": "companion-right-rail", "value": "1180px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Companion Primary Button",
+      "kind": "button",
+      "refersTo": "companion-button-primary",
+      "description": "The named next action in a verified Companion task.",
+      "html": "<button class=\"ds-companion-primary\" type=\"button\">Review grant</button>",
+      "css": ".ds-companion-primary { min-height: 46px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 10px; background: var(--accent, #2f6757); color: #fff; padding: 10px 16px; font: 750 1rem/1.4 var(--body, ui-sans-serif, system-ui, sans-serif); text-align: center; } .ds-companion-primary:hover { background: var(--accent-hover, #245346); } .ds-companion-primary:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-companion-primary:active { background: var(--accent-hover, #245346); }"
+    },
+    {
+      "name": "Companion Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "A reversible supporting action such as Back or notification disable.",
+      "html": "<button class=\"ds-companion-quiet\" type=\"button\">Back</button>",
+      "css": ".ds-companion-quiet { min-height: 46px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line-strong, #b8b0a2); border-radius: 10px; background: transparent; color: var(--ink, #20312c); padding: 10px 16px; font: 750 1rem/1.4 var(--body, ui-sans-serif, system-ui, sans-serif); text-align: center; } .ds-companion-quiet:hover { background: var(--surface, #fffaf1); } .ds-companion-quiet:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-companion-quiet:active { background: var(--token-surface, #eee8dd); }"
+    },
+    {
+      "name": "Companion Consequence Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Decline or device reset only, after an explicit consequence review.",
+      "html": "<button class=\"ds-companion-danger\" type=\"button\">Confirm decline</button>",
+      "css": ".ds-companion-danger { min-height: 46px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 10px; background: var(--danger-soft, #f6e1dc); color: var(--danger, #9a4338); padding: 10px 16px; font: 750 1rem/1.4 var(--body, ui-sans-serif, system-ui, sans-serif); text-align: center; } .ds-companion-danger:hover { background: var(--danger-soft, #f6e1dc); filter: brightness(0.98); } .ds-companion-danger:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-companion-danger:active { filter: brightness(0.95); }"
+    },
+    {
+      "name": "Companion Text Field",
+      "kind": "input",
+      "refersTo": "companion-field",
+      "description": "A labelled 48px Companion field whose value and selection survive centralized rerenders.",
+      "html": "<label class=\"ds-companion-field\" for=\"ds-contact-code\"><span>Their BRPAIR1 code</span><textarea id=\"ds-contact-code\">BRPAIR1-…</textarea></label>",
+      "css": ".ds-companion-field { display: grid; gap: 7px; color: var(--ink, #20312c); font: 750 0.88rem/1.4 var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-companion-field textarea { width: 100%; min-height: 118px; resize: vertical; border: 1px solid var(--line-strong, #b8b0a2); border-radius: 9px; background: var(--raised, #fffdf8); color: var(--ink, #20312c); padding: 11px 12px; font: 400 1rem/1.5 var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-companion-field textarea:hover { border-color: var(--line-strong, #b8b0a2); } .ds-companion-field textarea:focus-visible { border-color: var(--focus, #176c91); outline: 3px solid color-mix(in srgb, var(--focus, #176c91) 22%, transparent); }"
+    },
+    {
+      "name": "Companion Working Panel",
+      "kind": "card",
+      "refersTo": "companion-panel",
+      "description": "One verified task or setting on the Companion paper canvas.",
+      "html": "<section class=\"ds-companion-panel\"><h2>Notifications</h2><p>Notifications contain only a generic request alert.</p></section>",
+      "css": ".ds-companion-panel { border: 1px solid var(--line, #d8d1c3); border-radius: 14px; background: var(--raised, #fffdf8); color: var(--ink, #20312c); padding: clamp(20px, 5vw, 28px); font-family: var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-companion-panel h2 { margin: 0; font: 700 clamp(1.38rem, 5vw, 1.72rem)/1.15 var(--display, Georgia, serif); letter-spacing: -0.025em; } .ds-companion-panel p { margin: 16px 0 0; color: var(--ink-soft, #596861); line-height: 1.55; } .ds-companion-panel:focus-within { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; }"
+    },
+    {
+      "name": "Companion Decision Review",
+      "kind": "custom",
+      "refersTo": "companion-decision-review",
+      "description": "The inline, explicitly focused confirmation for one exact grant or decline.",
+      "html": "<section class=\"ds-decision-review\" tabindex=\"-1\"><h3>Review grant</h3><p>Grant 3 turns to Lin.</p><div><button class=\"ds-review-back\" type=\"button\">Back</button><button class=\"ds-review-confirm\" type=\"button\">Confirm grant</button></div></section>",
+      "css": ".ds-decision-review { border-radius: 12px; background: var(--ink, #20312c); padding: 18px; color: var(--inverse-text, #edf2ee); font-family: var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-decision-review h3 { margin: 0; color: var(--surface, #fffaf1); font: 700 1.08rem/1.25 var(--display, Georgia, serif); } .ds-decision-review p { margin: 8px 0 0; color: var(--inverse-text-soft, #cdd8d3); line-height: 1.55; } .ds-decision-review div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; } .ds-decision-review button { min-height: 46px; border-radius: 10px; padding: 10px 16px; font-weight: 750; } .ds-review-back { border: 1px solid var(--inverse-line, #82948c); background: transparent; color: var(--surface, #fffaf1); } .ds-review-confirm { border: 0; background: var(--accent, #2f6757); color: #fff; } .ds-decision-review button:hover { filter: brightness(1.05); } .ds-decision-review button:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-decision-review button:active { filter: brightness(0.96); }"
+    },
+    {
+      "name": "Companion Active Navigation",
+      "kind": "nav",
+      "refersTo": "companion-navigation-active",
+      "description": "One of three localized persistent Companion destinations.",
+      "html": "<button class=\"ds-companion-nav\" type=\"button\" aria-current=\"page\" aria-label=\"Inbox\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 5.5h16v13H4z M4 13h4l2 2h4l2-2h4\"/></svg><span>Inbox</span></button>",
+      "css": ".ds-companion-nav { min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; border-radius: 10px; background: var(--accent-soft, #dfece5); color: var(--ink, #20312c); padding: 4px; font: 700 0.69rem/1.2 var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-companion-nav svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; } .ds-companion-nav:hover { background: var(--accent-soft, #dfece5); filter: brightness(0.98); } .ds-companion-nav:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-companion-nav:active { filter: brightness(0.95); }"
+    },
+    {
+      "name": "Verified Request Card",
+      "kind": "custom",
+      "refersTo": "companion-panel",
+      "description": "Human-readable verified request meaning before collapsed identifiers and actions.",
+      "html": "<article class=\"ds-request-card\"><header><div><h2>Lin</h2><p>Round 2</p></div><span>Waiting</span></header><p class=\"ds-request-reason\">Finish the test run.</p><dl><div><dt>Up to</dt><dd>5 turns</dd></div><div><dt>Time remaining</dt><dd>18 min</dd></div></dl></article>",
+      "css": ".ds-request-card { display: grid; gap: 18px; border: 1px solid var(--line, #d8d1c3); border-radius: 14px; background: var(--raised, #fffdf8); color: var(--ink, #20312c); padding: clamp(20px, 5vw, 28px); font-family: var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-request-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; } .ds-request-card h2 { margin: 0; font: 700 clamp(1.38rem, 5vw, 1.72rem)/1.15 var(--display, Georgia, serif); letter-spacing: -0.025em; } .ds-request-card header p { margin: 5px 0 0; color: var(--ink-soft, #596861); font-size: 0.82rem; } .ds-request-card header span { min-height: 27px; display: inline-flex; align-items: center; border-radius: 999px; background: var(--caution-soft, #f2e5d5); color: var(--caution-tag-ink, #704820); padding: 4px 9px; font-size: 0.75rem; font-weight: 750; } .ds-request-reason { margin: 0; border-radius: 10px; background: var(--reason-surface, #f1ece2); color: var(--reason-ink, #394a44); padding: 15px 16px; line-height: 1.55; } .ds-request-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 0; } .ds-request-card dt { color: var(--ink-soft, #596861); font-size: 0.74rem; font-weight: 750; } .ds-request-card dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; } .ds-request-card:focus { outline: none; } .ds-request-card:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; }"
+    },
+    {
+      "name": "Companion Pairing Code",
+      "kind": "custom",
+      "refersTo": "companion-pairing-code",
+      "description": "The selectable locally signed BRPAIR1 output that survives QR unavailability.",
+      "html": "<section class=\"ds-pairing-output\"><span>Short fingerprint</span><strong>2C9A F107</strong><code>BRPAIR1-…</code><button type=\"button\">Copy pairing code</button></section>",
+      "css": ".ds-pairing-output { display: grid; gap: 10px; color: var(--ink, #20312c); font-family: var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-pairing-output span { color: var(--ink-soft, #596861); font-size: 0.76rem; font-weight: 750; } .ds-pairing-output strong { width: fit-content; border-radius: 8px; background: var(--ink, #20312c); color: var(--surface, #fffaf1); padding: 7px 9px; font: 750 0.88rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.07em; } .ds-pairing-output code { display: block; max-height: 120px; overflow: auto; border-radius: 9px; background: var(--token-surface, #eee8dd); color: var(--manual-token-ink, #4d3d2b); padding: 12px; font: 400 0.74rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all; } .ds-pairing-output button { width: fit-content; min-height: 46px; border: 0; border-radius: 10px; background: var(--secondary-action, #e8e1d6); color: var(--ink, #20312c); padding: 10px 16px; font-weight: 750; } .ds-pairing-output button:hover { filter: brightness(0.98); } .ds-pairing-output button:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-pairing-output button:active { filter: brightness(0.95); }"
+    },
+    {
+      "name": "Companion Notification State",
+      "kind": "custom",
+      "refersTo": "companion-status",
+      "description": "A text-first notification state with a supplemental dot and explicit permission action.",
+      "html": "<section class=\"ds-notification\"><h2>Notifications</h2><p>Notifications contain only a generic request alert.</p><p class=\"ds-notification-state\">Notifications are not enabled.</p><button type=\"button\">Enable notifications</button></section>",
+      "css": ".ds-notification { color: var(--ink, #20312c); font-family: var(--body, ui-sans-serif, system-ui, sans-serif); } .ds-notification h2 { margin: 0; font: 700 clamp(1.38rem, 5vw, 1.72rem)/1.15 var(--display, Georgia, serif); } .ds-notification > p { line-height: 1.55; } .ds-notification-state { position: relative; padding-left: 20px; color: var(--ink-soft, #596861); } .ds-notification-state::before { position: absolute; top: 0.47em; left: 1px; width: 9px; height: 9px; border-radius: 50%; background: var(--line-strong, #b8b0a2); content: ''; } .ds-notification button { min-height: 46px; border: 0; border-radius: 10px; background: var(--accent, #2f6757); color: #fff; padding: 10px 16px; font-weight: 750; } .ds-notification button:hover { background: var(--accent-hover, #245346); } .ds-notification button:focus-visible { outline: 3px solid var(--focus, #176c91); outline-offset: 3px; } .ds-notification button:active { background: var(--accent-hover, #245346); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Boundary Console",
+    "overview": "Breaker is a warm, low-glare Operate interface for completing a small number of consequential tasks without feeling judged. Its confidence comes from an explicit hierarchy, verified state, and calm recovery language—not from decorative density or developer-facing ceremony.\n\nThe shipped shell is task-first. The home view puts one consolidated quota surface and one recommended next action in the first viewport; secondary health and request context follow. Human meaning is shown before technical evidence, while signed identifiers and receipts remain available under the native disclosure labelled “Verified security details.”\n\nThe system treats Traditional Chinese and English as equal layouts. Long names and reasons may reflow, but navigation, confirmation, recovery, and security meaning must remain intact.\n\nThe Companion PWA extends the same quiet console into a phone-first approval surface. Its first view is the verified Inbox, not a dashboard. Pairing and notification setup live in their own bottom-navigation destinations, while grant and decline confirmation remain inline so the exact decision never disappears behind a modal.",
+    "keyCharacteristics": [
+      "Warm neutral canvas with restrained evergreen action color.",
+      "Old-style serif orientation paired with system-sans operational copy.",
+      "One primary task per view, explicit confirmations, and persistent recovery.",
+      "Task-first desktop and phone shells with persistent, localized navigation chrome.",
+      "Local-first trust cues with verified technical evidence kept subordinate.",
+      "Proof-derived decision states, privacy-neutral push, and fail-closed recovery."
+    ],
+    "rules": [
+      { "name": "The State Has Words Rule", "body": "Success, waiting, decline, expiry, and errors always include explicit text; hue is supplemental.", "section": "colors" },
+      { "name": "The One Routine Accent Rule", "body": "Calm Evergreen is the only routine action accent. Caution, consequence, and focus colors keep their narrow semantic jobs.", "section": "colors" },
+      { "name": "The Human Before Hash Rule", "body": "Names, reasons, amounts, effective times, and recovery copy precede monospace identifiers and receipts.", "section": "typography" },
+      { "name": "The First Viewport Rule", "body": "On Home, consolidated remaining quota, reset/checkpoint context, and exactly one recommended next action precede integration health and request history.", "section": "layout" },
+      { "name": "The Rebuild Without Disorientation Rule", "body": "DOM replacement must flow through the centralized render path: preserve form values, checkbox state, selection, and stable focus identity; then send focus to an explicit replacement target when an action changes the task.", "section": "layout" },
+      { "name": "The Flat-by-Default Rule", "body": "A surface uses a border or a shadow according to its hierarchy; ordinary panels do not accumulate both kinds of emphasis beyond the raised signature surface.", "section": "elevation" },
+      { "name": "The Pill Is Status Rule", "body": "Do not turn primary buttons, cards, or navigation into pills; the silhouette is reserved for compact state and progress.", "section": "shapes" }
+    ],
+    "dos": [
+      "Do keep one localized primary action obvious on every route and one recommended next action on Home.",
+      "Do render verified human meaning before receipts, hashes, public keys, request IDs, or signed tokens.",
+      "Do preserve explicit relay/direct transport choice and persistent, actionable recovery when relay polling pauses.",
+      "Do show exact policy diffs and bind consequential applies to the preview receipt or hash the person reviewed.",
+      "Do announce completion politely, errors assertively, and preserve visible keyboard focus and reduced-motion behavior.",
+      "Do verify both English and Traditional Chinese with long names, reasons, dates, and action labels at wide and narrow widths.",
+      "Do route Companion DOM replacement through centralized render state, preserving forms and targeting the semantic replacement region explicitly.",
+      "Do derive Companion granted and declined labels from locally verified decision proofs, never from relay status alone.",
+      "Do keep push text generic in the saved locale and keep cold-offline, notification, and reset recovery actions visible.",
+      "Do keep the Companion shell cache content-addressed, canonical at `/`, and strictly separate from uncached API traffic."
+    ],
+    "donts": [
+      "Don't turn Breaker into a marketing hero, punitive blocker, metric dashboard, or protocol console.",
+      "Don't split quota, grants, usage, reset, and checkpoint into competing cards above the next action.",
+      "Don't expose BRREQ1, BRGRANT1, BRDENY1, hashes, receipts, or keys outside direct-exchange steps or “Verified security details.”",
+      "Don't silently switch from relay to direct exchange, dismiss a polling failure, or imply protection before the hook actually pings.",
+      "Don't apply policy or integration changes from editable inputs without a fresh exact preview.",
+      "Don't rely on color, animation, placeholder text, or icon-only controls to communicate state or action.",
+      "Don't clear a Companion identity while an existing push subscription cannot be removed completely.",
+      "Don't place requester identity, reason, quota, policy data, keys, decision amount, or signed material in push copy.",
+      "Don't cache API responses, create a competing `/index.html` shell entry, or leave a cold-offline load on a skeleton."
+    ]
+  }
+}
