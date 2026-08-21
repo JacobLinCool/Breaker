@@ -50,6 +50,12 @@ gate it, and each covers something the others do not:
 - The App builds its DOM with `createElement` and `textContent`. The Rust-generated QR SVG is loaded as a blob image, never inserted as markup.
 - A grant or denial accepts only a one-use server-side display receipt bound to the exact verified token shown. This closes display-to-sign substitution and double-submit races.
 - All user-facing API errors are stable codes and recovery actions. Storage and cryptographic library messages remain in local diagnostics, not the browser.
+- Desktop clean-boundary reset requires the explicit `breaker app --reset`
+  flag and renames the entire dedicated state directory to a timestamped
+  sibling. It refuses filesystem roots, symlinks, directories without an
+  identity or policy, and directories containing any non-Breaker entry; it
+  never recursively deletes or partially rewrites an unsupported identity,
+  policy, or quota ledger.
 
 ### Pairing and integration
 

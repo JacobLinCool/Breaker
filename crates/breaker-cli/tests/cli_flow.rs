@@ -134,3 +134,22 @@ fn installed_hook_commands_ping_then_fail_closed_when_quota_is_exhausted() {
     assert!(!run(root.path(), &["install", "claude"]).status.success());
     assert!(!run(root.path(), &["web"]).status.success());
 }
+
+#[test]
+fn unsupported_policy_error_points_to_the_explicit_archived_reset() {
+    let root = tempdir().expect("tempdir");
+    stdout(run(root.path(), &["init"]));
+    let current = std::fs::read_to_string(root.path().join("policy.toml")).expect("policy");
+    let unsupported = current.replacen("max_schedule =", "grant_step = 5\nmax_schedule =", 1);
+    std::fs::write(root.path().join("policy.toml"), unsupported).expect("unsupported policy");
+
+    let output = run(root.path(), &["status"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(
+        stderr.contains("stored settings could not be opened"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("breaker app --reset"), "{stderr}");
+    assert!(stderr.contains("will not guess a migration"), "{stderr}");
+}

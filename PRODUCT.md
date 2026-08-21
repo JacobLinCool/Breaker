@@ -41,6 +41,9 @@ Breaker is a local-first coordination tool, not a punishment mechanism and not a
 - Companion notifications never contain names, reasons, quota, policy identifiers, public keys, or signed tokens. Those fields are fetched after opening and verified locally before display.
 - The Companion is a partner decision surface. It does not manage desktop policy, consume quota, install hooks, or receive a copy of the desktop private key.
 - Version 0.2 is a clean boundary: Policy v1, `breaker web`, and fragment-based installation are not supported execution paths.
+- Recovering from unsupported or malformed desktop state requires the explicit
+  `breaker app --reset` action. The previous dedicated state directory is
+  archived intact before first-run setup; Breaker does not migrate it.
 
 ## Brand Commitments
 

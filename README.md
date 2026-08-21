@@ -147,6 +147,12 @@ breaker app
 Breaker binds a random loopback port and opens the browser. Use
 `breaker app --no-open` only when you want to copy the local URL yourself.
 
+Policy v2 is a clean boundary. If an older or malformed local policy cannot be
+opened, Breaker fails closed and points to `breaker app --reset`. That explicit
+command moves the complete state directory to an adjacent timestamped backup
+before opening first-run setup; it never edits, guesses, or silently migrates
+the old policy.
+
 The first-run guide asks for:
 
 1. your display name and language;

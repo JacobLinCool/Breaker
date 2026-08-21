@@ -22,7 +22,11 @@ max_requests_per_period = 10
 
 When present, `[pending.policy]` has the same fields and `pending.effective_at` is a Unix timestamp. The App renders that instant in the policy's IANA time zone before confirmation. A due pending policy activates before policy-dependent state is read or changed.
 
-Policy v1 and the unused `grant_step` field are not supported in v0.2. A v1 file fails closed and must be reconfigured explicitly in the App; Breaker does not guess a migration.
+Policy v1 and the unused `grant_step` field are not supported in v0.2. An old or
+malformed file fails closed with the recovery command `breaker app --reset`.
+After explicit invocation, Breaker atomically moves the complete local state
+directory to an adjacent timestamped backup and opens first-run setup. It does
+not parse, edit, guess, or silently migrate the old state.
 
 Display name, locale, relay URL, preferred transport, integration receipts, and whether first-run policy configuration is complete live in owner-only `preferences.toml`. Contact names live in `contacts.toml`. Neither display names nor contact names enter a policy id.
 

@@ -7,7 +7,10 @@ use breaker_core::{
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
@@ -31,6 +34,9 @@ enum Command {
         /// Print the loopback URL without opening the default browser.
         #[arg(long)]
         no_open: bool,
+        /// Archive all existing local state, then open the first-run setup.
+        #[arg(long)]
+        reset: bool,
     },
     Init,
     Identity,
@@ -209,6 +215,13 @@ fn main() -> ExitCode {
             eprintln!("breaker: quota is exhausted; open `breaker app` to ask a partner for help");
             ExitCode::from(2)
         }
+        Err(BreakerError::TomlDeserialize(error)) => {
+            eprintln!("breaker: stored settings could not be opened: {error}");
+            eprintln!(
+                "breaker: Breaker will not guess a migration; run `breaker app --reset` to archive the old state and start setup again"
+            );
+            ExitCode::FAILURE
+        }
         Err(error) => {
             eprintln!("breaker: {error}");
             ExitCode::FAILURE
@@ -219,11 +232,16 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let home = cli.home.unwrap_or(default_home()?);
-    let breaker = Breaker::open(&home)?;
     let current_time = now();
+    if matches!(&cli.command, Command::App { reset: true, .. }) {
+        if let Some(backup) = archive_state_for_reset(&home, current_time)? {
+            println!("Archived previous Breaker state at {}", backup.display());
+        }
+    }
+    let breaker = Breaker::open(&home)?;
 
     match cli.command {
-        Command::App { no_open } => app::serve(&breaker, &home, no_open)?,
+        Command::App { no_open, .. } => app::serve(&breaker, &home, no_open)?,
         Command::Init => {
             let identity = breaker.init(current_time)?;
             println!("Initialized Breaker at {}", home.display());
@@ -455,6 +473,81 @@ fn default_home() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".breaker"))
 }
 
+/// Move a dedicated Breaker state directory aside before first-run setup.
+///
+/// Reset is intentionally an archive, not a parser shim or recursive delete:
+/// old policies remain unsupported, and a mistaken reset remains recoverable.
+fn archive_state_for_reset(home: &Path, current_time: u64) -> Result<Option<PathBuf>> {
+    let metadata = match fs::symlink_metadata(home) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(reset_io_error(
+            "the Breaker home must be a dedicated directory, not a file or symbolic link",
+        ));
+    }
+
+    const STATE_FILES: [&str; 8] = [
+        "identity.toml",
+        "policy.toml",
+        "contacts.toml",
+        "preferences.toml",
+        "state.sqlite",
+        "state.sqlite-journal",
+        "state.sqlite-shm",
+        "state.sqlite-wal",
+    ];
+    let mut has_entry = false;
+    let mut has_primary_state = false;
+    for entry in fs::read_dir(home)? {
+        let entry = entry?;
+        has_entry = true;
+        let name = entry.file_name();
+        let file_type = entry.file_type()?;
+        let owned_file = STATE_FILES.iter().any(|owned| name == OsStr::new(owned));
+        let owned_directory = name == OsStr::new("adapters") && file_type.is_dir();
+        if !(owned_directory || (owned_file && file_type.is_file())) {
+            return Err(reset_io_error(
+                "refusing to archive a directory containing non-Breaker files",
+            ));
+        }
+        has_primary_state |=
+            name == OsStr::new("identity.toml") || name == OsStr::new("policy.toml");
+    }
+    if !has_entry {
+        return Ok(None);
+    }
+    if !has_primary_state {
+        return Err(reset_io_error(
+            "refusing to archive a directory without a Breaker identity or policy",
+        ));
+    }
+
+    let file_name = home.file_name().ok_or_else(|| {
+        reset_io_error("refusing to archive a filesystem root as the Breaker home")
+    })?;
+    let mut backup_name = file_name.to_os_string();
+    backup_name.push(format!(".backup-{current_time}"));
+    let backup = home.with_file_name(backup_name);
+    match fs::symlink_metadata(&backup) {
+        Ok(_) => {
+            return Err(reset_io_error(
+                "the timestamped Breaker backup path already exists; retry in a moment",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    fs::rename(home, &backup)?;
+    Ok(Some(backup))
+}
+
+fn reset_io_error(message: &'static str) -> BreakerError {
+    BreakerError::Io(std::io::Error::new(ErrorKind::InvalidInput, message))
+}
+
 fn apply_policy_options(policy: &mut Policy, options: PolicyOptions) -> bool {
     let mut changed = false;
     if let Some(value) = options.base_turns {
@@ -612,4 +705,51 @@ fn print_status(status: &breaker_core::QuotaStatus) {
     println!("Available: {} turns", status.available_turns);
     println!("Grant round: {}", status.grant_index + 1);
     println!("Grant rounds remaining: {}", status.grants_remaining);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn reset_archives_the_complete_state_before_a_fresh_store_is_created() {
+        let root = tempdir().expect("tempdir");
+        let home = root.path().join("breaker-home");
+        fs::create_dir(&home).expect("home");
+        fs::write(home.join("policy.toml"), "unsupported = true\n").expect("policy");
+        fs::write(home.join("contacts.toml"), "contacts = []\n").expect("contacts");
+        fs::create_dir(home.join("adapters")).expect("retired adapter directory");
+        fs::write(home.join("adapters/codex"), "retired adapter\n").expect("retired adapter");
+
+        let backup = archive_state_for_reset(&home, 42)
+            .expect("archive")
+            .expect("existing state has a backup");
+        assert_eq!(backup, root.path().join("breaker-home.backup-42"));
+        assert!(!home.exists());
+        assert_eq!(
+            fs::read_to_string(backup.join("contacts.toml")).expect("archived contacts"),
+            "contacts = []\n"
+        );
+        assert!(backup.join("adapters/codex").is_file());
+
+        let breaker = Breaker::open(&home).expect("fresh store");
+        breaker.init(42).expect("fresh initialization");
+        assert!(home.join("policy.toml").is_file());
+        assert!(backup.join("policy.toml").is_file());
+    }
+
+    #[test]
+    fn reset_refuses_to_move_an_unrelated_non_empty_directory() {
+        let root = tempdir().expect("tempdir");
+        let home = root.path().join("not-breaker");
+        fs::create_dir(&home).expect("home");
+        fs::write(home.join("state.sqlite"), "not actually sqlite\n").expect("misleading marker");
+        fs::write(home.join("personal.txt"), "do not move\n").expect("personal file");
+
+        let error = archive_state_for_reset(&home, 42).expect_err("must reject unrelated home");
+        assert!(error.to_string().contains("non-Breaker files"));
+        assert!(home.join("personal.txt").is_file());
+        assert!(home.join("state.sqlite").is_file());
+    }
 }

@@ -83,6 +83,9 @@ The primary entry point is `breaker app`. `breaker web` and fragment-based
 `breaker install` are removed. Low-level `request`, `inbox`, `grant`, `deny`,
 `redeem`, and `sync` remain for automation and diagnosis. Agent configurations
 are backed up and atomically merged only after their preview hash is confirmed.
+Unsupported or malformed persisted state never enters a compatibility parser.
+The explicit `breaker app --reset` boundary atomically renames the dedicated
+state directory to a timestamped sibling before constructing a fresh store.
 
 The Rust and TypeScript implementations of the wire format are independent and are
 held in agreement by `tests/vectors/protocol.json`: `breaker-core` generates and

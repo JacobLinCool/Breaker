@@ -60,6 +60,11 @@ flows.
 - Notification permission is requested only from a named user action. iOS users
   receive Home Screen installation guidance before that action; unsupported or
   denied permission stays an explicit non-protected state.
+- Desktop recovery from unsupported or malformed persisted state is an
+  explicit, recoverable boundary. `breaker app --reset` atomically renames the
+  complete dedicated state directory to an adjacent timestamped backup before
+  opening a new store. It first proves every top-level entry belongs to Breaker
+  and refuses mixed-use directories rather than risking partial cleanup.
 - Reset removes the authenticated relay subscription before deleting the local
   non-exportable key. If that cleanup cannot complete, reset fails closed and
   preserves the key so the person can retry. Service-worker lookup is bounded,
