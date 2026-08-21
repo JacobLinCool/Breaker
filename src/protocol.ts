@@ -1,13 +1,15 @@
 const REQUEST_PREFIX = "BRREQ1-";
 const GRANT_PREFIX = "BRGRANT1-";
-const PAIRING_PREFIX = "BRPAIR1-";
+const PAIRING_INVITATION_PREFIX = "BRPAIR1-";
+const PAIRING_ACCEPTANCE_PREFIX = "BRPAIRACCEPT1-";
 const PUBLIC_KEY_PREFIX = "brpk_";
 const SIGNATURE_LENGTH = 64;
 const MAX_TEXT_LENGTH = 4096;
 const MAX_REASON_BYTES = 4096;
 const REQUEST_ARITY = 12;
 const GRANT_ARITY = 11;
-const PAIRING_ARITY = 6;
+const PAIRING_INVITATION_ARITY = 8;
+const PAIRING_ACCEPTANCE_ARITY = 7;
 const PAIRING_TTL_SECS = 10 * 60;
 
 /// Control characters and Unicode bidi overrides. A reason is read by a human who
@@ -48,16 +50,28 @@ export interface GrantPayload {
   expires_at: number;
 }
 
-export interface PairingPayload {
+export interface PairingInvitationPayload {
   version: number;
   pairing_id: string;
-  public_key: string;
-  display_name: string;
+  requester: string;
+  requester_display_name: string;
+  relay_origin: string;
+  code_hash: string;
   issued_at: number;
   expires_at: number;
 }
 
-export type RelayReadScope = "INBOX" | "SYNC" | "REQUEST";
+export interface PairingAcceptancePayload {
+  version: number;
+  pairing_id: string;
+  requester: string;
+  partner: string;
+  partner_display_name: string;
+  issued_at: number;
+  expires_at: number;
+}
+
+export type RelayReadScope = "INBOX" | "SYNC" | "REQUEST" | "PAIRING";
 
 interface DecodedToken<T> {
   payload: T;
@@ -165,11 +179,24 @@ export async function verifyRelayDenial(
   }
 }
 
-export async function verifyPairingToken(token: string): Promise<DecodedToken<PairingPayload>> {
-  const decoded = decodePairingToken(token);
-  validatePairingPayload(decoded.payload);
-  if (!(await verifyEd25519(decoded.payload.public_key, decoded.payloadBytes, decoded.signature))) {
-    throw new ProtocolError("pairing signature is invalid");
+export async function verifyPairingInvitation(
+  token: string,
+): Promise<DecodedToken<PairingInvitationPayload>> {
+  const decoded = decodePairingInvitation(token);
+  validatePairingInvitationPayload(decoded.payload);
+  if (!(await verifyEd25519(decoded.payload.requester, decoded.payloadBytes, decoded.signature))) {
+    throw new ProtocolError("pairing invitation signature is invalid");
+  }
+  return decoded;
+}
+
+export async function verifyPairingAcceptance(
+  token: string,
+): Promise<DecodedToken<PairingAcceptancePayload>> {
+  const decoded = decodePairingAcceptance(token);
+  validatePairingAcceptancePayload(decoded.payload);
+  if (!(await verifyEd25519(decoded.payload.partner, decoded.payloadBytes, decoded.signature))) {
+    throw new ProtocolError("pairing acceptance signature is invalid");
   }
   return decoded;
 }
@@ -183,31 +210,37 @@ export async function publicKeyText(key: CryptoKey): Promise<string> {
   return `${PUBLIC_KEY_PREFIX}${bytesToBase64Url(bytes)}`;
 }
 
-export async function createPairingToken(
-  publicKey: string,
+export async function createPairingAcceptance(
+  invitation: PairingInvitationPayload,
+  partner: string,
   privateKey: CryptoKey,
   displayName: string,
   now: number,
-  pairingId = randomId("pair_"),
 ): Promise<string> {
-  const payload: PairingPayload = {
+  validatePairingInvitationPayload(invitation);
+  if (now < invitation.issued_at || now >= invitation.expires_at) {
+    throw new ProtocolError("pairing invitation has expired");
+  }
+  const payload: PairingAcceptancePayload = {
     version: 1,
-    pairing_id: pairingId,
-    public_key: publicKey,
-    display_name: displayName,
+    pairing_id: invitation.pairing_id,
+    requester: invitation.requester,
+    partner,
+    partner_display_name: displayName,
     issued_at: now,
-    expires_at: now + PAIRING_TTL_SECS,
+    expires_at: invitation.expires_at,
   };
-  validatePairingPayload(payload);
+  validatePairingAcceptancePayload(payload);
   const payloadBytes = encodeCborArray([
     payload.version,
     payload.pairing_id,
-    payload.public_key,
-    payload.display_name,
+    payload.requester,
+    payload.partner,
+    payload.partner_display_name,
     payload.issued_at,
     payload.expires_at,
   ]);
-  return await signToken(PAIRING_PREFIX, payloadBytes, privateKey);
+  return await signToken(PAIRING_ACCEPTANCE_PREFIX, payloadBytes, privateKey);
 }
 
 export async function createGrantToken(
@@ -265,6 +298,18 @@ export async function signRelayMessage(privateKey: CryptoKey, message: Uint8Arra
 export async function sha256Hex(value: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", textEncoder.encode(value)));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function normalizePairingCode(value: string): string {
+  const normalized = value.replace(/[\s-]/g, "").toUpperCase();
+  if (!/^[0-9A-HJKMNP-TV-Z]{12}$/.test(normalized)) {
+    throw new ProtocolError("pairing code must contain 12 Crockford characters");
+  }
+  return normalized;
+}
+
+export async function pairingCodeHash(value: string): Promise<string> {
+  return await sha256Hex(normalizePairingCode(value));
 }
 
 export async function pairingFingerprint(publicKey: string): Promise<string> {
@@ -355,20 +400,41 @@ function decodeGrantToken(token: string): DecodedToken<GrantPayload> {
   return { ...decoded, payload };
 }
 
-function decodePairingToken(token: string): DecodedToken<PairingPayload> {
-  const decoded = decodeToken(token, PAIRING_PREFIX);
+function decodePairingInvitation(token: string): DecodedToken<PairingInvitationPayload> {
+  const decoded = decodeToken(token, PAIRING_INVITATION_PREFIX);
   const reader = new CborReader(decoded.payloadBytes);
-  const values = reader.readArray(PAIRING_ARITY);
+  const values = reader.readArray(PAIRING_INVITATION_ARITY);
   reader.assertDone();
   return {
     ...decoded,
     payload: {
       version: uint(values, 0),
       pairing_id: text(values, 1),
-      public_key: text(values, 2),
-      display_name: text(values, 3),
-      issued_at: uint(values, 4),
-      expires_at: uint(values, 5),
+      requester: text(values, 2),
+      requester_display_name: text(values, 3),
+      relay_origin: text(values, 4),
+      code_hash: text(values, 5),
+      issued_at: uint(values, 6),
+      expires_at: uint(values, 7),
+    },
+  };
+}
+
+function decodePairingAcceptance(token: string): DecodedToken<PairingAcceptancePayload> {
+  const decoded = decodeToken(token, PAIRING_ACCEPTANCE_PREFIX);
+  const reader = new CborReader(decoded.payloadBytes);
+  const values = reader.readArray(PAIRING_ACCEPTANCE_ARITY);
+  reader.assertDone();
+  return {
+    ...decoded,
+    payload: {
+      version: uint(values, 0),
+      pairing_id: text(values, 1),
+      requester: text(values, 2),
+      partner: text(values, 3),
+      partner_display_name: text(values, 4),
+      issued_at: uint(values, 5),
+      expires_at: uint(values, 6),
     },
   };
 }
@@ -409,20 +475,73 @@ function validateGrantPayload(payload: GrantPayload): void {
   }
 }
 
-function validatePairingPayload(payload: PairingPayload): void {
-  if (payload.version !== 1 || !payload.pairing_id.startsWith("pair_")) {
-    throw new ProtocolError("invalid pairing payload");
+function validatePairingInvitationPayload(payload: PairingInvitationPayload): void {
+  if (
+    payload.version !== 1 ||
+    !/^pair_[A-Za-z0-9_-]{8,64}$/.test(payload.pairing_id) ||
+    !/^[a-f0-9]{64}$/.test(payload.code_hash)
+  ) {
+    throw new ProtocolError("invalid pairing invitation payload");
   }
-  validateTextFields(payload.pairing_id, payload.public_key, payload.display_name);
-  if (payload.display_name.trim() !== payload.display_name || DISALLOWED_TEXT.test(payload.display_name)) {
+  validateTextFields(
+    payload.pairing_id,
+    payload.requester,
+    payload.requester_display_name,
+    payload.relay_origin,
+    payload.code_hash,
+  );
+  validateDisplayName(payload.requester_display_name);
+  decodePublicKey(payload.requester);
+  validateRelayOrigin(payload.relay_origin);
+  validatePairingWindow(payload.issued_at, payload.expires_at);
+}
+
+function validatePairingAcceptancePayload(payload: PairingAcceptancePayload): void {
+  if (payload.version !== 1 || !/^pair_[A-Za-z0-9_-]{8,64}$/.test(payload.pairing_id)) {
+    throw new ProtocolError("invalid pairing acceptance payload");
+  }
+  validateTextFields(
+    payload.pairing_id,
+    payload.requester,
+    payload.partner,
+    payload.partner_display_name,
+  );
+  validateDisplayName(payload.partner_display_name);
+  decodePublicKey(payload.requester);
+  decodePublicKey(payload.partner);
+  validatePairingWindow(payload.issued_at, payload.expires_at);
+}
+
+function validateDisplayName(value: string): void {
+  if (value.trim() !== value || DISALLOWED_TEXT.test(value)) {
     throw new ProtocolError("display name contains unsafe text");
   }
-  decodePublicKey(payload.public_key);
-  validateUnsigned(payload.issued_at, "issued_at");
-  validateUnsigned(payload.expires_at, "expires_at");
+}
+
+function validateRelayOrigin(value: string): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ProtocolError("pairing relay origin is invalid");
+  }
+  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
   if (
-    payload.expires_at <= payload.issued_at ||
-    payload.expires_at - payload.issued_at > PAIRING_TTL_SECS
+    url.origin !== value ||
+    url.username ||
+    url.password ||
+    (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+  ) {
+    throw new ProtocolError("pairing relay origin is invalid");
+  }
+}
+
+function validatePairingWindow(issuedAt: number, expiresAt: number): void {
+  validateUnsigned(issuedAt, "issued_at");
+  validateUnsigned(expiresAt, "expires_at");
+  if (
+    expiresAt <= issuedAt ||
+    expiresAt - issuedAt > PAIRING_TTL_SECS
   ) {
     throw new ProtocolError("invalid pairing expiry");
   }

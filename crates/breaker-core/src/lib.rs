@@ -10,7 +10,11 @@ mod store;
 pub use contacts::{Contact, Contacts};
 pub use crypto::{Identity, PublicKeyText, random_secret};
 pub use error::{BreakerError, Result};
-pub use pairing::{DEFAULT_PAIRING_TTL_SECS, PairingCode, PairingPayload};
+pub use pairing::{
+    DEFAULT_PAIRING_TTL_SECS, PairingAcceptance, PairingAcceptancePayload, PairingInvitation,
+    PairingInvitationPayload, format_pairing_code, generate_pairing_code, normalize_pairing_code,
+    pairing_code_hash,
+};
 pub use policy::{MAX_PARTNERS, PendingPolicy, Period, Policy, PolicyState, PolicyUpdate};
 pub use preferences::{
     Agent, IntegrationStatus, Locale, MAX_DISPLAY_NAME_BYTES, Preferences, PreferredTransport,
@@ -18,7 +22,7 @@ pub use preferences::{
 };
 pub use protocol::{
     Denial, DenialPayload, Grant, GrantPayload, MAX_REASON_BYTES, Request, RequestPayload,
-    RequestSpec, relay_deny_message, relay_push_message,
+    RequestSpec, relay_deny_message, relay_pairing_message, relay_push_message,
 };
 pub use store::{QuotaStatus, StateStore};
 
@@ -162,24 +166,43 @@ impl Breaker {
         self.store.save_preferences(preferences)
     }
 
-    pub fn create_pairing_code(&self, now: u64) -> Result<PairingCode> {
+    pub fn create_pairing_invitation(
+        &self,
+        relay_url: &str,
+        code_hash: &str,
+        now: u64,
+    ) -> Result<PairingInvitation> {
         let identity = self.store.load_identity()?;
         let preferences = self.store.load_preferences()?;
-        PairingCode::create(&identity, &preferences.display_name, now)
+        PairingInvitation::create(
+            &identity,
+            &preferences.display_name,
+            relay_url,
+            code_hash,
+            now,
+        )
     }
 
-    /// Importing a pairing code only creates a local contact. Trusting that
-    /// contact to authorize requests remains an explicit `add_partner` action.
-    pub fn import_pairing_code(&self, token: &str, now: u64) -> Result<PairingCode> {
-        let pairing = PairingCode::decode(token)?;
-        pairing.inspect(now)?;
-        if pairing.payload.public_key == self.store.load_identity()?.public_key {
-            return Err(BreakerError::InvalidToken(
-                "cannot pair this identity with itself".to_owned(),
-            ));
+    /// Importing a signed phone acceptance only creates a local contact.
+    /// Trusting that contact to authorize requests remains an explicit
+    /// `add_partner` action.
+    pub fn import_pairing_acceptance(
+        &self,
+        invitation_token: &str,
+        acceptance_token: &str,
+        now: u64,
+    ) -> Result<PairingAcceptance> {
+        let invitation = PairingInvitation::decode(invitation_token)?;
+        let acceptance = PairingAcceptance::decode(acceptance_token)?;
+        acceptance.inspect_for(&invitation, now)?;
+        if invitation.payload.requester != self.store.load_identity()?.public_key {
+            return Err(BreakerError::WrongRequester);
         }
-        self.add_contact(&pairing.payload.display_name, &pairing.payload.public_key)?;
-        Ok(pairing)
+        self.add_contact(
+            &acceptance.payload.partner_display_name,
+            &acceptance.payload.partner,
+        )?;
+        Ok(acceptance)
     }
 
     pub fn record_integration_install(&self, integration: IntegrationStatus) -> Result<()> {
@@ -907,24 +930,33 @@ mod tests {
     }
 
     #[test]
-    fn pairing_import_creates_a_contact_without_authorizing_it() {
+    fn pairing_acceptance_creates_a_contact_without_authorizing_it() {
         let root = tempdir().expect("tempdir");
+        let requester = Breaker::open(root.path().join("pairing-requester")).expect("open");
+        requester.init(T0).expect("init");
+        let mut requester_preferences = requester.preferences().expect("preferences");
+        requester_preferences.display_name = "Jacob".to_owned();
+        requester_preferences.relay_url = Some("https://breaker.example/".to_owned());
+        requester
+            .set_preferences(&requester_preferences)
+            .expect("name requester");
+
         let (partner, partner_identity) = partner_at(root.path(), "partner");
         let mut partner_preferences = partner.preferences().expect("preferences");
         partner_preferences.display_name = "Alice".to_owned();
         partner
             .set_preferences(&partner_preferences)
             .expect("name partner");
-        let token = partner
-            .create_pairing_code(T0)
-            .expect("pairing")
-            .encode()
-            .expect("encode");
-
-        let requester = Breaker::open(root.path().join("pairing-requester")).expect("open");
-        requester.init(T0).expect("init");
+        let code_hash = pairing_code_hash("0123-4567-89AB").expect("code hash");
+        let invitation = requester
+            .create_pairing_invitation("https://breaker.example/", &code_hash, T0)
+            .expect("invitation");
+        let acceptance = PairingAcceptance::create(&partner_identity, &invitation, "Alice", T0 + 1)
+            .expect("acceptance");
+        let invitation_token = invitation.encode().expect("encode invitation");
+        let acceptance_token = acceptance.encode().expect("encode acceptance");
         requester
-            .import_pairing_code(&token, T0 + 1)
+            .import_pairing_acceptance(&invitation_token, &acceptance_token, T0 + 2)
             .expect("import");
         assert_eq!(
             requester

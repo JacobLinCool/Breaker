@@ -16,13 +16,11 @@
     "d1:migrate:remote": "node scripts/write-deploy-config.mjs && wrangler d1 migrations apply BREAKER_DB --remote --config .wrangler/deploy.jsonc"
   },
   "dependencies": {
-    "qrcode": "^1.5.4",
     "web-push": "^3.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260819.1",
     "@types/node": "^26.2.0",
-    "@types/qrcode": "^1.5.6",
     "@types/web-push": "^3.6.4",
     "esbuild": "^0.28.2",
     "sharp": "^0.35.3",

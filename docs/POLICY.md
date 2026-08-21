@@ -81,6 +81,6 @@ An immediate edit clears an existing pending policy only after the App preview s
 
 ## Relay and preference validation
 
-A relay URL is either HTTPS or explicit loopback HTTP (`localhost`, `127.0.0.1`, or `::1`). Credentials, non-root paths, query strings, and fragments are rejected. Before saving, the App requires `/api/health` to identify `breaker-relay`, protocol `1`, and relay API `2` exactly.
+A relay URL is either HTTPS or explicit loopback HTTP (`localhost`, `127.0.0.1`, or `::1`). Credentials, non-root paths, query strings, and fragments are rejected. Before saving, the App requires `/api/health` to identify `breaker-relay`, protocol `1`, and relay API `3` exactly.
 
 All preference and policy writes are owner-only and atomic.

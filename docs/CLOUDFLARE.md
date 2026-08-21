@@ -93,7 +93,7 @@ After deployment, Cloudflare Dashboard should show:
 - Workers & Pages → `breaker-relay` → Deployments: the current commit;
 - Bindings: `BREAKER_DB` and static `ASSETS`;
 - Variables and Secrets: all three `VAPID_*` names, with values hidden;
-- D1 → `breaker-relay`: migrations through `0006_decision_invariants.sql`.
+- D1 → `breaker-relay`: migrations through `0007_pairing_invitations.sql`.
 
 Verify the public surface without exposing credentials:
 
@@ -101,8 +101,9 @@ Verify the public surface without exposing credentials:
 curl -fsS https://YOUR_HOST/api/health
 ```
 
-The response must identify `breaker-relay`, protocol `1`, relay API `2`,
-Companion API `1`, and `pushConfigured: true`. Open the root URL, install the
-PWA, pair a disposable test identity, opt into notifications from the explicit
+The response must identify `breaker-relay`, protocol `1`, relay API `3`,
+Companion API `2`, and `pushConfigured: true`. Open the local desktop App to
+create a disposable invitation, scan it with the installed phone PWA, confirm
+the phone acceptance back on desktop, opt into notifications from the explicit
 button, and complete one grant plus one denial before treating production as
 ready.

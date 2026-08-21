@@ -3,14 +3,6 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import worker, { pushNotificationPayload } from "./index.ts";
 
-interface Vectors {
-  pairing: { token: string };
-}
-
-const vectors: Vectors = JSON.parse(
-  readFileSync(new URL("../tests/vectors/protocol.json", import.meta.url), "utf8"),
-);
-
 const environment = { BREAKER_DB: {} as D1Database };
 const context = {
   waitUntil() {},
@@ -22,7 +14,7 @@ test("companion config and preflight expose no CORS permission", async () => {
   assert.equal(config.status, 200);
   assert.equal(config.headers.has("Access-Control-Allow-Origin"), false);
   assert.equal(config.headers.get("X-Frame-Options"), "DENY");
-  assert.deepEqual(await config.json(), { companionApi: 1, vapidPublicKey: null, pushConfigured: false });
+  assert.deepEqual(await config.json(), { companionApi: 2, vapidPublicKey: null, pushConfigured: false });
 
   const preflight = await worker.fetch(
     new Request("https://breaker.example/api/inbox", { method: "OPTIONS" }),
@@ -33,31 +25,47 @@ test("companion config and preflight expose no CORS permission", async () => {
   assert.equal(preflight.headers.has("Access-Control-Allow-Origin"), false);
 });
 
-test("companion writes reject safelisted content types and QR output is hardened", async () => {
+test("pairing writes reject safelisted content types and the retired QR endpoint is gone", async () => {
   const wrongType = await worker.fetch(
-    new Request("https://breaker.example/api/companion/pairing-qr", {
+    new Request("https://breaker.example/api/pairing/invitations/resolve", {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ token: vectors.pairing.token }),
+      body: JSON.stringify({ code: "4J7KN2PD8XQH" }),
     }),
     environment,
     context,
   );
   assert.equal(wrongType.status, 415);
 
-  const qr = await worker.fetch(
+  const retired = await worker.fetch(
     new Request("https://breaker.example/api/companion/pairing-qr", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: vectors.pairing.token }),
+      body: JSON.stringify({}),
     }),
     environment,
     context,
   );
-  assert.equal(qr.status, 200);
-  assert.match(qr.headers.get("Content-Type") ?? "", /^image\/svg\+xml/);
-  assert.match(qr.headers.get("Content-Security-Policy") ?? "", /default-src 'none'/);
-  assert.match(await qr.text(), /^<svg/);
+  assert.equal(retired.status, 404);
+  assert.equal(retired.headers.has("Access-Control-Allow-Origin"), false);
+});
+
+test("pairing is desktop-issued, phone-accepted, and persisted as a one-time relay handshake", () => {
+  const workerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const companion = readFileSync(new URL("../companion-src/app.ts", import.meta.url), "utf8");
+  const migration = readFileSync(new URL("../migrations/0007_pairing_invitations.sql", import.meta.url), "utf8");
+  assert.match(workerSource, /verifyPairingInvitation\(token\)/);
+  assert.match(workerSource, /pairingCodeHash\(code\)/);
+  assert.match(workerSource, /invitation\.relay_origin !== new URL\(request\.url\)\.origin/);
+  assert.match(workerSource, /verifyPairingAcceptance\(token\)/);
+  assert.match(workerSource, /acceptance_token IS NULL/);
+  assert.match(workerSource, /authorizeRead\(request, "PAIRING", pairingId, \[row\.requester\]\)/);
+  assert.match(migration, /acceptance_token TEXT/);
+  assert.match(migration, /CHECK \(\s*\(acceptance_token IS NULL AND partner IS NULL/);
+  assert.match(companion, /location\.hash\.match\(\/\^#pair/);
+  assert.match(companion, /createPairingAcceptance/);
+  assert.match(companion, /savePendingPairing/);
+  assert.doesNotMatch(companion, /getUserMedia|pairing-qr|createPairingToken/);
 });
 
 test("push payload is generic and excludes request content", () => {

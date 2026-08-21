@@ -10,7 +10,7 @@ Rust binary and hosted on loopback.
 ## Components
 
 - `breaker-core` owns crypto, Policy v2 local-day calculation, pairing, request/grant encoding, preferences, contacts, quota, and SQLite state.
-- `breaker` owns CLI parsing, the loopback App server, embedded HTML/CSS/ES modules, relay client, QR processing, and integration planning/apply.
+- `breaker` owns CLI parsing, the loopback App server, embedded HTML/CSS/ES modules, relay client, desktop invitation QR generation, and integration planning/apply.
 - The TypeScript Worker owns D1 delivery, authenticated push subscriptions,
   privacy-minimal Web Push, and static Companion assets. The Companion reuses
   the same TypeScript token implementation to verify requests and create grants.
@@ -44,8 +44,8 @@ local TOML and SQLite state
 
 Transport is outside authorization: direct exchange and the Cloudflare Worker
 deliver signed objects, but neither can mint or redeem grants. Desktop
-private-key operations, verified rendering receipts, quota writes, QR
-encode/decode, and integration changes remain in the loopback Rust process. A
+private-key operations, verified rendering receipts, quota writes, invitation
+creation, QR generation, and integration changes remain in the loopback Rust process. A
 Companion device owns a separate non-exportable browser key and may sign only as
 the partner identity that desktop Breaker explicitly authorized.
 
@@ -58,10 +58,13 @@ read credential inside its clock-skew window is structural rather than an
 oversight. That is why the window is kept tight and why the credential travels in
 headers, out of request logs.
 
-D1 stores request delivery, signed denial proofs, and authenticated Web Push
-subscriptions. Push is availability-only: a failed notification does not alter
-request state, and dead 404/410 endpoints are removed. The payload contains only
-a generic event and request id; the PWA fetches the signed request after opening.
+D1 stores request delivery, one-use pairing handshakes, signed denial proofs,
+and authenticated Web Push subscriptions. A pairing row contains a signed
+desktop invitation and, at most once, a signed phone acceptance; the desktop
+polls and verifies that acceptance before importing a contact. Push is
+availability-only: a failed notification does not alter request state, and dead
+404/410 endpoints are removed. The payload contains only a generic event and
+request id; the PWA fetches the signed request after opening.
 
 The App never renders or acts on relay-supplied payload copies. It decodes signed
 tokens locally and signs only a token associated with a server-side display

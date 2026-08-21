@@ -151,7 +151,7 @@ The first-run guide asks for:
 
 1. your display name and language;
 2. a daily allowance, IANA time zone, and checkpoint schedule;
-3. at least one trusted partner, paired with a ten-minute signed code or QR;
+3. at least one trusted partner, invited from the desktop with a ten-minute QR or short code;
 4. a Codex or Claude integration, previewed before it is backed up and merged.
 
 The application says **Protection active** only after the policy exists, a
@@ -188,6 +188,21 @@ The optional **Breaker Companion** is an installable PWA served from the same
 Cloudflare origin as the relay. A trusted partner pairs the phone in advance,
 then can receive a generic notification, open the verified request, and grant or
 decline without using a computer.
+
+Pairing starts on the protected computer, never on the phone:
+
+1. In `breaker app`, open **Partners** and choose **Invite a partner**.
+2. Breaker shows a QR code and a 12-character code. The desktop needs no camera.
+3. The partner scans the QR with the phone's Camera app, or enters the short
+   code in Companion.
+4. The phone verifies the signed desktop invitation and shows the requester's
+   name and short fingerprint before **Become their partner** is enabled.
+5. The phone signs its acceptance. Desktop Breaker verifies it, imports the
+   contact, and asks the owner separately whether that partner may approve
+   requests.
+
+The public Cloudflare page is therefore a partner/approver surface. It does not
+replace the local `breaker app` that protects Codex or Claude.
 
 The phone has its own non-exportable device key; it never receives the desktop
 private key and cannot change desktop policy, consume quota, install hooks, or

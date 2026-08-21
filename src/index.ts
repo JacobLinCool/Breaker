@@ -3,16 +3,22 @@ import {
   encodeRelayDenyMessage,
   encodeRelayPushMessage,
   encodeRelayReadMessage,
+  pairingCodeHash,
   ProtocolError,
   sha256Hex,
   validatePublicKey,
   verifyGrantToken,
-  verifyPairingToken,
+  verifyPairingAcceptance,
+  verifyPairingInvitation,
   verifyRelaySignature,
   verifyRequestToken,
 } from "./protocol.ts";
-import type { GrantPayload, RelayReadScope, RequestPayload } from "./protocol.ts";
-import QRCode from "qrcode";
+import type {
+  GrantPayload,
+  PairingAcceptancePayload,
+  RelayReadScope,
+  RequestPayload,
+} from "./protocol.ts";
 import webpush from "web-push";
 
 interface Environment {
@@ -62,6 +68,21 @@ interface PushSubscriptionInput {
   keys: { p256dh: string; auth: string };
 }
 
+interface PairingRow {
+  pairing_id: string;
+  invitation_token: string;
+  requester: string;
+  relay_origin: string;
+  code_hash: string;
+  issued_at: number;
+  expires_at: number;
+  acceptance_token: string | null;
+  partner: string | null;
+  accepted_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_INBOX_SIZE = 50;
 const MAX_READ_SKEW_SECS = 120;
@@ -104,22 +125,41 @@ async function routeApi(
     return jsonResponse({
       service: "breaker-relay",
       protocol: 1,
-      relayApi: 2,
-      companionApi: 1,
+      relayApi: 3,
+      companionApi: 2,
       pushConfigured: pushIsConfigured(env),
     });
   }
   if (segments.length === 3 && segments[1] === "companion" && segments[2] === "config") {
     if (request.method !== "GET") throw new ApiError("method not allowed", 405);
     return jsonResponse({
-      companionApi: 1,
+      companionApi: 2,
       vapidPublicKey: env.VAPID_PUBLIC_KEY ?? null,
       pushConfigured: pushIsConfigured(env),
     });
   }
-  if (segments.length === 3 && segments[1] === "companion" && segments[2] === "pairing-qr") {
+  if (segments.length === 3 && segments[1] === "pairing" && segments[2] === "invitations") {
     if (request.method !== "POST") throw new ApiError("method not allowed", 405);
-    return await pairingQr(request);
+    return await publishPairingInvitation(request, env.BREAKER_DB);
+  }
+  if (
+    segments.length === 4 &&
+    segments[1] === "pairing" &&
+    segments[2] === "invitations" &&
+    segments[3] === "resolve"
+  ) {
+    if (request.method !== "POST") throw new ApiError("method not allowed", 405);
+    return await resolvePairingInvitation(request, env.BREAKER_DB);
+  }
+  if (segments.length === 5 && segments[1] === "pairing" && segments[2] === "invitations") {
+    const pairingId = segments[3];
+    if (segments[4] === "acceptance" && request.method === "GET") {
+      return await readPairingAcceptance(request, env.BREAKER_DB, pairingId);
+    }
+    if (segments[4] === "accept" && request.method === "POST") {
+      return await acceptPairingInvitation(request, env.BREAKER_DB, pairingId);
+    }
+    throw new ApiError("method not allowed", 405);
   }
   if (segments.length === 3 && segments[1] === "push" && segments[2] === "subscriptions") {
     if (request.method === "POST") return await subscribeToPush(request, env.BREAKER_DB);
@@ -200,19 +240,165 @@ async function createRequest(
   return jsonResponse(requestView(row), row.status === "pending" ? 201 : 200);
 }
 
-async function pairingQr(request: Request): Promise<Response> {
+async function publishPairingInvitation(request: Request, db: D1Database): Promise<Response> {
   const body = await readJson(request);
   const token = stringField(body, "token");
-  if (token.length > 8_192) throw new ApiError("pairing token is too long", 413);
-  await verifyPairingToken(token);
-  const svg = await QRCode.toString(token, {
-    type: "svg",
-    errorCorrectionLevel: "M",
-    margin: 2,
-    width: 360,
-    color: { dark: "#20312c", light: "#fffdf8" },
-  });
-  return secureResponse(svg, 200, "image/svg+xml; charset=utf-8");
+  const code = stringField(body, "code");
+  if (token.length > 16_384) throw new ApiError("pairing invitation is too long", 413);
+  const verified = await verifyPairingInvitation(token);
+  const invitation = verified.payload;
+  const now = unixNow();
+  if (invitation.issued_at > now + 60 || invitation.expires_at <= now) {
+    throw new ApiError("pairing invitation has expired", 410);
+  }
+  if (invitation.relay_origin !== new URL(request.url).origin) {
+    throw new ApiError("pairing invitation is for another relay", 409);
+  }
+  if (await pairingCodeHash(code) !== invitation.code_hash) {
+    throw new ApiError("pairing code does not match invitation", 400);
+  }
+
+  await db.prepare("DELETE FROM pairing_invitations WHERE expires_at <= ?").bind(now).run();
+  const existing = await findPairingInvitation(db, invitation.pairing_id);
+  if (existing) {
+    if (existing.invitation_token !== token || existing.code_hash !== invitation.code_hash) {
+      throw new ApiError("pairing id already belongs to another invitation", 409);
+    }
+    return jsonResponse(pairingInvitationView(existing));
+  }
+  const active = await db
+    .prepare("SELECT COUNT(*) AS count FROM pairing_invitations WHERE requester = ? AND expires_at > ?")
+    .bind(invitation.requester, now)
+    .first<{ count: number }>();
+  if ((active?.count ?? 0) >= 8) {
+    throw new ApiError("requester has too many active pairing invitations", 409);
+  }
+  await db
+    .prepare(
+      `INSERT INTO pairing_invitations
+       (pairing_id, invitation_token, requester, relay_origin, code_hash, issued_at,
+        expires_at, acceptance_token, partner, accepted_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+    )
+    .bind(
+      invitation.pairing_id,
+      token,
+      invitation.requester,
+      invitation.relay_origin,
+      invitation.code_hash,
+      invitation.issued_at,
+      invitation.expires_at,
+      now,
+      now,
+    )
+    .run();
+  const stored = await findPairingInvitation(db, invitation.pairing_id);
+  if (!stored || stored.invitation_token !== token) {
+    throw new ApiError("pairing invitation was not stored", 500);
+  }
+  return jsonResponse(pairingInvitationView(stored), 201);
+}
+
+async function resolvePairingInvitation(request: Request, db: D1Database): Promise<Response> {
+  const body = await readJson(request);
+  const hash = await pairingCodeHash(stringField(body, "code"));
+  const row = await db
+    .prepare(
+      `SELECT * FROM pairing_invitations
+       WHERE code_hash = ? AND expires_at > ?`,
+    )
+    .bind(hash, unixNow())
+    .first<PairingRow>();
+  if (!row) throw new ApiError("pairing invitation not found or expired", 404);
+  return jsonResponse({ token: row.invitation_token, expiresAt: row.expires_at });
+}
+
+async function acceptPairingInvitation(
+  request: Request,
+  db: D1Database,
+  pairingId: string,
+): Promise<Response> {
+  const row = await findPairingInvitation(db, pairingId);
+  if (!row) throw new ApiError("pairing invitation not found", 404);
+  const now = unixNow();
+  if (row.expires_at <= now) throw new ApiError("pairing invitation has expired", 410);
+  const body = await readJson(request);
+  const token = stringField(body, "token");
+  if (token.length > 16_384) throw new ApiError("pairing acceptance is too long", 413);
+  const verified = await verifyPairingAcceptance(token);
+  validateAcceptanceMatchesInvitation(verified.payload, row, now);
+  if (row.acceptance_token) {
+    if (row.acceptance_token === token) return jsonResponse(pairingInvitationView(row));
+    throw new ApiError("pairing invitation was already accepted by another device", 409);
+  }
+  await db
+    .prepare(
+      `UPDATE pairing_invitations
+       SET acceptance_token = ?, partner = ?, accepted_at = ?, updated_at = ?
+       WHERE pairing_id = ? AND acceptance_token IS NULL AND expires_at > ?`,
+    )
+    .bind(token, verified.payload.partner, now, now, pairingId, now)
+    .run();
+  const updated = await findPairingInvitation(db, pairingId);
+  if (!updated) throw new ApiError("pairing invitation not found", 404);
+  if (updated.acceptance_token !== token || updated.partner !== verified.payload.partner) {
+    throw new ApiError("pairing invitation was already accepted by another device", 409);
+  }
+  return jsonResponse(pairingInvitationView(updated), 201);
+}
+
+async function readPairingAcceptance(
+  request: Request,
+  db: D1Database,
+  pairingId: string,
+): Promise<Response> {
+  const row = await findPairingInvitation(db, pairingId);
+  if (!row) throw new ApiError("pairing invitation not found", 404);
+  await authorizeRead(request, "PAIRING", pairingId, [row.requester]);
+  return jsonResponse(pairingInvitationView(row));
+}
+
+function validateAcceptanceMatchesInvitation(
+  acceptance: PairingAcceptancePayload,
+  invitation: PairingRow,
+  now: number,
+): void {
+  if (
+    acceptance.pairing_id !== invitation.pairing_id ||
+    acceptance.requester !== invitation.requester ||
+    acceptance.issued_at < invitation.issued_at ||
+    acceptance.expires_at !== invitation.expires_at ||
+    acceptance.partner === invitation.requester
+  ) {
+    throw new ApiError("pairing acceptance does not match invitation", 409);
+  }
+  if (acceptance.issued_at > now + 60 || acceptance.expires_at <= now) {
+    throw new ApiError("pairing acceptance has expired", 410);
+  }
+}
+
+async function findPairingInvitation(db: D1Database, pairingId: string): Promise<PairingRow | null> {
+  if (!/^pair_[A-Za-z0-9_-]{8,64}$/.test(pairingId)) {
+    throw new ApiError("pairing id is invalid", 400);
+  }
+  return await db
+    .prepare("SELECT * FROM pairing_invitations WHERE pairing_id = ?")
+    .bind(pairingId)
+    .first<PairingRow>();
+}
+
+function pairingInvitationView(row: PairingRow): Record<string, unknown> {
+  if (row.expires_at <= unixNow()) {
+    return { status: "expired", expiresAt: row.expires_at };
+  }
+  if (!row.acceptance_token) {
+    return { status: "pending", expiresAt: row.expires_at };
+  }
+  return {
+    status: "accepted",
+    acceptanceToken: row.acceptance_token,
+    expiresAt: row.expires_at,
+  };
 }
 
 async function subscribeToPush(request: Request, db: D1Database): Promise<Response> {

@@ -37,7 +37,7 @@ flows.
   batch; a denial conditionally writes its verified proof. After either write,
   the Worker reads back the exact proof and rejects any competing or partial
   state instead of reporting success.
-- Pairing and request expiry are ordinary states with a restart path; they never authorize through a fallback.
+- Pairing and request expiry are ordinary states with a restart path; they never authorize through a fallback. A phone persists its exact signed acceptance before publication, so an interrupted or offline submission retries the same bytes. The relay accepts that exact retry idempotently and rejects a competing phone.
 - Local-day resets are calculated from the next calendar date in the IANA zone, including DST transitions.
 
 ## Companion and notification recovery
@@ -53,9 +53,10 @@ flows.
   decline. An offline API attempt receives a synthetic non-cacheable `503`, and
   a cold Inbox shows a retryable unavailable state instead of an indefinite
   loading skeleton. Each build derives its cache name from the complete shell
-  contents, so a deployment cannot keep old HTML beside new JavaScript. The
-  signed text pairing code remains available when the relay cannot render its
-  QR image.
+  contents, so a deployment cannot keep old HTML beside new JavaScript. Pairing
+  begins on the online desktop; if the phone cannot publish its signed
+  acceptance, the verified invitation and exact acceptance stay available for
+  an explicit retry. There is no offline or camera-based fallback.
 - Notification permission is requested only from a named user action. iOS users
   receive Home Screen installation guidance before that action; unsupported or
   denied permission stays an explicit non-protected state.

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   createGrantToken,
-  createPairingToken,
+  createPairingAcceptance,
   decodeSignature,
   encodeRelayDenyMessage,
   encodeRelayPushMessage,
@@ -11,7 +11,8 @@ import {
   ProtocolError,
   verifyGrantToken,
   verifyGrantForRequest,
-  verifyPairingToken,
+  verifyPairingAcceptance,
+  verifyPairingInvitation,
   verifyRelayDenial,
   verifyRelaySignature,
   verifyRequestToken,
@@ -21,7 +22,8 @@ import type { RelayReadScope } from "./protocol.ts";
 interface Vectors {
   requesterPublicKey: string;
   partnerPublicKey: string;
-  pairing: { token: string; payloadHex: string };
+  pairingInvitation: { token: string; payloadHex: string };
+  pairingAcceptance: { token: string; payloadHex: string };
   tokens: Array<{ name: string; kind: string; token: string; payloadHex: string }>;
   relayMessages: Array<{ name: string; message: string; signature: string; signer: string }>;
 }
@@ -85,10 +87,14 @@ function concat(parts: Uint8Array[]): Uint8Array {
 }
 
 function toToken(payload: Uint8Array): string {
+  return prefixedToken("BRREQ1-", payload);
+}
+
+function prefixedToken(prefix: string, payload: Uint8Array): string {
   const bytes = concat([payload, new Uint8Array(64)]);
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return `BRREQ1-${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
+  return `${prefix}${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
 }
 
 /** Positions 0..10, shared by both request versions. */
@@ -160,18 +166,25 @@ test("the grant vector decodes and verifies", async () => {
   assert.equal(Buffer.from(verified.payloadBytes).toString("hex"), entry.payloadHex);
 });
 
-test("the browser creates Rust-identical pairing and grant tokens", async () => {
+test("the browser accepts the Rust invitation with Rust-identical bytes", async () => {
   const partnerKey = await signingKeyFromSeed(11);
-  const pairing = await createPairingToken(
+  const invitation = await verifyPairingInvitation(vectors.pairingInvitation.token);
+  assert.equal(invitation.payload.requester_display_name, "Jacob");
+  assert.equal(invitation.payload.relay_origin, "https://breaker.example");
+  assert.equal(Buffer.from(invitation.payloadBytes).toString("hex"), vectors.pairingInvitation.payloadHex);
+
+  const acceptance = await createPairingAcceptance(
+    invitation.payload,
     vectors.partnerPublicKey,
     partnerKey,
     "Alex 林",
-    1_700_000_042,
-    "pair_vector000000001",
+    1_700_000_100,
   );
-  assert.equal(pairing, vectors.pairing.token);
-  const verifiedPairing = await verifyPairingToken(pairing);
-  assert.equal(verifiedPairing.payload.display_name, "Alex 林");
+  assert.equal(acceptance, vectors.pairingAcceptance.token);
+  const verifiedAcceptance = await verifyPairingAcceptance(acceptance);
+  assert.equal(verifiedAcceptance.payload.partner_display_name, "Alex 林");
+  assert.equal(verifiedAcceptance.payload.requester, vectors.requesterPublicKey);
+  assert.equal(Buffer.from(verifiedAcceptance.payloadBytes).toString("hex"), vectors.pairingAcceptance.payloadHex);
 
   const request = await verifyRequestToken(vector("request-v2-empty-reason").token);
   const grant = await createGrantToken(
@@ -189,6 +202,18 @@ test("the browser creates Rust-identical pairing and grant tokens", async () => 
     () => verifyGrantForRequest(grant, { ...request.payload, max_turns: 4 }),
     /exceeds the request maximum/,
   );
+});
+
+test("the former symmetric six-field pairing shape is rejected", async () => {
+  const legacy = prefixedToken("BRPAIR1-", cborArray([
+    1,
+    "pair_legacy000000001",
+    vectors.partnerPublicKey,
+    "Alex",
+    1_700_000_042,
+    1_700_000_642,
+  ]));
+  await assert.rejects(() => verifyPairingInvitation(legacy), /fixed CBOR array/);
 });
 
 test("relay denial proof is bound to the request partner and id", async () => {
@@ -295,6 +320,7 @@ test("relay message literals agree with the Rust implementation", async () => {
     inbox: vectors.partnerPublicKey,
     sync: vectors.requesterPublicKey,
     request: vectors.partnerPublicKey,
+    pairing: vectors.requesterPublicKey,
   };
   for (const entry of vectors.relayMessages) {
     if (entry.name.startsWith("push-")) continue;

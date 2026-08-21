@@ -35,9 +35,9 @@ const COPY = {
     requester: "From", maximum: "Maximum", grantAmount: "Turns to grant", grantAction: "Review grant", confirmGrant: "Confirm grant", denyAction: "Decline", confirmDeny: "Confirm decline", keepRequest: "Keep request",
     grantSummary: "You are granting {turns} turns. This decision is signed locally and cannot be changed on the relay.", denySummary: "Decline this request? The requester will be able to cancel it and ask someone else.",
     manualInbox: "Review a direct request", requestToken: "Signed request", inspect: "Verify and review", manualGrantReady: "The signed grant is ready", manualGrantHelp: "Send this once to the requester. Only their local Breaker can redeem it.", manualDenialReady: "The signed decline is ready", manualDenialHelp: "Send this once to the requester. Their local Breaker will verify who declined this exact request.",
-    partnersTitle: "People in your safety circle", partnersIntro: "Pairing creates a contact. Authorization is always a separate, explicit decision.", createPairing: "Create my 10-minute pairing code", pairingReady: "Your pairing code", pairingHelp: "Let the other person scan this or copy the code. Compare the fingerprint out loud.",
-    fingerprint: "Short fingerprint", pastePairing: "Paste a pairing code", verifyPairing: "Verify code", scanPairing: "Scan with camera", capture: "Capture code", chooseImage: "Choose QR image", cameraUnavailable: "Camera access was not available.",
-    pairingFound: "Verified pairing", confirmFingerprint: "I compared this fingerprint", importContact: "Add as contact", importedOnly: "Contact added. They are not authorized yet.",
+    partnersTitle: "People in your safety circle", partnersIntro: "Invite from this computer. Your partner accepts on their phone; authorization remains a separate decision.", createPairing: "Invite a partner", pairingReady: "Your phone invitation", pairingHelp: "Ask your partner to scan this QR with their phone camera. If scanning is inconvenient, they can enter the short code in Breaker Companion.",
+    pairingCode: "Short code", pairingWaiting: "Waiting for your partner", pairingWaitingBody: "Keep this page open while they confirm the invitation on their phone.", checkPairing: "Check now", newPairing: "Create a new invitation", relayPairingRequired: "Connect the Companion relay first", relayPairingRequiredBody: "Phone pairing uses your configured relay to return the partner’s signed acceptance. Breaker still verifies it locally.",
+    partnerAccepted: "Your partner responded", partnerAcceptedBody: "Compare this fingerprint with your partner before adding the contact.", fingerprint: "Short fingerprint", confirmFingerprint: "I compared this fingerprint", importContact: "Add as contact", importedOnly: "Contact added. They are not authorized yet.",
     authorize: "Authorize", authorizeTitle: "Allow this person to approve your requests?", authorizeBody: "This changes who can unlock a checkpoint. A second or later partner waits through the policy delay.", confirmAuthorize: "Confirm authorization", authorized: "Authorized", waiting: "Waiting for policy delay", contactOnly: "Contact only", noContacts: "No contacts yet",
     settingsTitle: "Settings and integrations", settingsIntro: "Human-facing choices stay prominent; protocol details remain available when you need to verify them.",
     profile: "Profile", displayName: "Display name", language: "Language", saveProfile: "Save profile", policy: "Daily policy", dailyTurns: "Daily allowance", timeZone: "Reset time zone", schedule: "Partner grant limits", scheduleHint: "Comma-separated maximums for successive checkpoints.",
@@ -75,9 +75,9 @@ const COPY = {
     requester: "來自", maximum: "最高可核准", grantAmount: "核准次數", grantAction: "檢視核准", confirmGrant: "確認核准", denyAction: "婉拒", confirmDeny: "確認婉拒", keepRequest: "保留請求",
     grantSummary: "你將核准 {turns} 次。這個決定會在本機簽署，relay 上無法更改。", denySummary: "要婉拒這個請求嗎？對方之後可以取消並改問其他人。",
     manualInbox: "審核直接收到的請求", requestToken: "簽署請求", inspect: "驗證並檢視", manualGrantReady: "簽署 Grant 已準備好", manualGrantHelp: "把這段資料傳給請求者一次；只有對方的本機 Breaker 能兌換。", manualDenialReady: "簽署婉拒已準備好", manualDenialHelp: "把這段資料傳給請求者一次；對方的 Breaker 會驗證是誰婉拒了這筆特定請求。",
-    partnersTitle: "你的信任圈", partnersIntro: "配對只會建立聯絡人；授權對方核准請求，永遠是另一個明確步驟。", createPairing: "建立我的 10 分鐘配對碼", pairingReady: "你的配對碼", pairingHelp: "請對方掃描或複製，並口頭比對短指紋。",
-    fingerprint: "短指紋", pastePairing: "貼上配對碼", verifyPairing: "驗證配對碼", scanPairing: "用相機掃描", capture: "擷取配對碼", chooseImage: "選擇 QR 圖片", cameraUnavailable: "無法使用相機。",
-    pairingFound: "已驗證配對", confirmFingerprint: "我已比對這組指紋", importContact: "加入聯絡人", importedOnly: "已加入聯絡人，但尚未授權。",
+    partnersTitle: "你的信任圈", partnersIntro: "從這台電腦發出邀請，由夥伴在手機接受；是否授權仍是另一個明確決定。", createPairing: "邀請夥伴", pairingReady: "手機配對邀請", pairingHelp: "請夥伴用手機相機掃描這個 QR。若不方便掃描，也可以在 Breaker 手機夥伴端輸入短碼。",
+    pairingCode: "短碼", pairingWaiting: "正在等待夥伴", pairingWaitingBody: "請保持此頁開啟，等對方在手機確認邀請。", checkPairing: "立即檢查", newPairing: "建立新邀請", relayPairingRequired: "請先連接手機夥伴端 Relay", relayPairingRequiredBody: "手機配對會透過你設定的 Relay 傳回夥伴簽署的接受結果，Breaker 仍會在本機驗證。",
+    partnerAccepted: "夥伴已回應", partnerAcceptedBody: "加入聯絡人前，請與夥伴比對這組短指紋。", fingerprint: "短指紋", confirmFingerprint: "我已比對這組指紋", importContact: "加入聯絡人", importedOnly: "已加入聯絡人，但尚未授權。",
     authorize: "授權", authorizeTitle: "允許這個人核准你的請求嗎？", authorizeBody: "這會改變能解開 checkpoint 的人。第二位之後的夥伴必須等待政策延遲。", confirmAuthorize: "確認授權", authorized: "已授權", waiting: "等待政策延遲", contactOnly: "僅聯絡人", noContacts: "尚無聯絡人",
     settingsTitle: "設定與整合", settingsIntro: "主要畫面只放人需要做的選擇；需要驗證時，技術細節仍可展開。",
     profile: "個人偏好", displayName: "顯示名稱", language: "語言", saveProfile: "儲存偏好", policy: "每日政策", dailyTurns: "每日額度", timeZone: "重置時區", schedule: "各 checkpoint 的最高加碼", scheduleHint: "用逗號分隔每一輪的最高值。",
@@ -99,12 +99,15 @@ const NAV = [
 
 let state = null;
 let locale = navigator.language.toLowerCase().startsWith("zh") ? "zh-TW" : "en";
-let route = "home";
+const initialRoute = location.hash.slice(1);
+let route = NAV.some(([name]) => name === initialRoute) ? initialRoute : "home";
 let inboxCache = null;
 let pollTimer = null;
 let pollingFailure = null;
 let transportOverride = null;
-let cameraStream = null;
+let pairingSession = null;
+let pairingTimer = null;
+let pairingPollPending = false;
 
 class ApiError extends Error {
   constructor(body, status) { super(body.code || "request_failed"); this.body = body; this.status = status; }
@@ -215,7 +218,7 @@ function renderNavigation() {
 }
 
 function navigate(target) {
-  stopCamera(); route = target; inboxCache = null; history.replaceState(null, "", target === "home" ? location.pathname : `#${target}`); render(); window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  stopPairingPolling(); route = target; inboxCache = null; history.replaceState(null, "", target === "home" ? location.pathname : `#${target}`); render(); window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 }
 
 function render() {
@@ -370,37 +373,71 @@ function manualInspectPanel() {
 }
 
 function renderPartners() {
-  const pairingArea = h("div", { class: "stack" });
-  const create = button(t("createPairing"), async () => { await busy(create, async () => { try { const result = await api("/api/v1/pairing/create", post({})); pairingArea.replaceChildren(pairingResult(result)); } catch (error) { showError(error, pairingArea); } }); });
-  const incoming = pairingImportArea();
-  return h("div", { class: "stack" }, pageHeader(t("partnersTitle"), t("partnersIntro")), h("div", { class: "two-column" }, panel(null, h("div", { class: "stack" }, create, pairingArea)), panel(null, incoming)), contactsPanel());
+  const pairingArea = h("div", { class: "stack", id: "pairing-area", tabindex: "-1" });
+  if (!state.preferences.relay_url) {
+    pairingArea.append(h("div", { class: "empty-state" }, h("h2", { text: t("relayPairingRequired") }), h("p", { text: t("relayPairingRequiredBody") }), button(t("openSettings"), () => navigate("settings"))));
+  } else if (pairingSession) {
+    pairingArea.append(pairingResult(pairingSession, pairingArea));
+  } else {
+    const create = button(t("createPairing"), async () => { await busy(create, async () => { try { pairingSession = await api("/api/v1/pairing/create", post({})); pairingArea.replaceChildren(pairingResult(pairingSession, pairingArea)); startPairingPolling(pairingArea); pairingArea.focus({ preventScroll: true }); } catch (error) { showError(error, pairingArea); } }); });
+    pairingArea.append(h("div", { class: "empty-state" }, h("h2", { text: t("createPairing") }), h("p", { text: t("pairPartnerBody") }), create));
+  }
+  const content = h("div", { class: "stack" }, pageHeader(t("partnersTitle"), t("partnersIntro")), panel(null, pairingArea), contactsPanel());
+  if (pairingSession && !pairingSession.acceptance) queueMicrotask(() => startPairingPolling(pairingArea));
+  return content;
 }
 
-function pairingResult(result) {
-  const blobUrl = URL.createObjectURL(new Blob([result.qrSvg], { type: "image/svg+xml" }));
-  const copy = button(t("copy"), () => copyText(result.pairingCode, copy), "button secondary");
-  return h("div", { class: "stack" }, h("div", { class: "qr-layout" }, h("img", { class: "qr-image", src: blobUrl, alt: t("pairingReady") }), h("div", {}, h("h2", { text: t("pairingReady") }), h("p", { class: "muted", text: t("pairingHelp") }), h("p", { class: "small muted", text: t("fingerprint") }), h("output", { class: "fingerprint", text: result.fingerprint }), h("p", { class: "small muted", text: `${t("expires")}: ${formatTime(result.expiresAt)}` }))), h("output", { class: "pairing-code", text: result.pairingCode }), h("div", {}, copy));
+function pairingResult(session, container) {
+  if (session.acceptance) return pairingAcceptance(session.acceptance, container);
+  const blobUrl = URL.createObjectURL(new Blob([session.qrSvg], { type: "image/svg+xml" }));
+  const qr = h("img", { class: "qr-image", src: blobUrl, alt: t("pairingReady") });
+  const releaseQr = () => URL.revokeObjectURL(blobUrl);
+  qr.addEventListener("load", releaseQr, { once: true });
+  qr.addEventListener("error", releaseQr, { once: true });
+  const copy = button(t("copy"), () => copyText(session.pairingCode, copy), "button secondary");
+  const status = h("div", { class: "notice pairing-waiting", role: "status" }, h("strong", { text: t("pairingWaiting") }), h("p", { text: t("pairingWaitingBody") }));
+  const check = button(t("checkPairing"), () => checkPairingStatus(container), "button secondary");
+  const fresh = button(t("newPairing"), () => resetPairing(container), "button quiet");
+  return h("div", { class: "stack" }, h("div", { class: "qr-layout" }, qr, h("div", { class: "stack-tight" }, h("h2", { text: t("pairingReady") }), h("p", { class: "muted", text: t("pairingHelp") }), h("span", { class: "small muted", text: t("pairingCode") }), h("output", { class: "pairing-short-code", text: session.pairingCode }), h("div", {}, copy), h("p", { class: "small muted", text: `${t("expires")}: ${formatTime(session.expiresAt)}` }))), status, h("div", { class: "row-wrap" }, check, fresh));
 }
 
-function pairingImportArea() {
-  const input = h("textarea", { placeholder: "BRPAIR1-…" }); const result = h("div");
-  const verify = button(t("verifyPairing"), () => inspectPairing(input.value.trim(), result));
-  const file = h("input", { type: "file", accept: "image/png,image/jpeg" });
-  file.addEventListener("change", () => { const selected = file.files[0]; if (!selected) return; const reader = new FileReader(); reader.onload = async () => { try { showPairingInspection(await api("/api/v1/pairing/decode-image", post({ imageBase64: reader.result })), result); } catch (error) { showError(error, result); } }; reader.readAsDataURL(selected); });
-  const cameraArea = h("div"); const camera = button(t("scanPairing"), () => startCamera(cameraArea, result), "button secondary");
-  return h("div", { class: "stack" }, field(t("pastePairing"), input), h("div", { class: "row-wrap" }, verify, camera, h("label", { class: "button quiet" }, t("chooseImage"), file)), cameraArea, result);
+function pairingAcceptance(acceptance, container) {
+  const confirm = h("input", { type: "checkbox" });
+  const importButton = button(t("importContact"), async () => { if (!confirm.checked) return confirm.focus(); await busy(importButton, async () => { try { await api("/api/v1/pairing/import", post({ receipt: acceptance.receipt, confirmFingerprint: true })); announce(t("importedOnly")); pairingSession = null; await loadState(); navigate("partners"); } catch (error) { showError(error, container); } }); });
+  return h("div", { class: "pairing-accepted stack" }, h("div", { class: "notice success stack-tight", role: "status" }, h("h2", { text: t("partnerAccepted") }), h("p", { text: t("partnerAcceptedBody") }), h("strong", { text: acceptance.displayName }), h("span", { class: "small muted", text: t("fingerprint") }), h("output", { class: "fingerprint", text: acceptance.fingerprint }), h("label", { class: "checkbox" }, confirm, h("span", { text: t("confirmFingerprint") })), h("div", {}, importButton)));
 }
 
-async function inspectPairing(token, result) { try { showPairingInspection(await api("/api/v1/pairing/inspect", post({ pairingCode: token })), result); } catch (error) { showError(error, result); } }
-function showPairingInspection(pairing, result) {
-  const confirm = h("input", { type: "checkbox" }); const importButton = button(t("importContact"), async () => { if (!confirm.checked) return confirm.focus(); await busy(importButton, async () => { try { await api("/api/v1/pairing/import", post({ receipt: pairing.receipt, confirmFingerprint: true })); announce(t("importedOnly")); await loadState(); navigate("partners"); } catch (error) { showError(error, result); } }); });
-  result.replaceChildren(h("div", { class: "panel stack-tight" }, h("h2", { text: t("pairingFound") }), h("strong", { text: pairing.displayName }), h("output", { class: "fingerprint", text: pairing.fingerprint }), h("p", { class: "small muted", text: formatTime(pairing.expiresAt) }), h("label", { class: "checkbox" }, confirm, h("span", { text: t("confirmFingerprint") })), h("div", {}, importButton)));
+async function checkPairingStatus(container) {
+  if (!pairingSession || pairingPollPending) return;
+  pairingPollPending = true;
+  try {
+    const status = await api("/api/v1/pairing/status", post({ receipt: pairingSession.receipt }));
+    if (status.status === "accepted") {
+      stopPairingPolling();
+      pairingSession.acceptance = status;
+      container.replaceChildren(pairingAcceptance(status, container));
+      container.focus({ preventScroll: true });
+      announce(t("partnerAccepted"));
+    }
+  } catch (error) {
+    stopPairingPolling();
+    showError(error, container);
+  } finally {
+    pairingPollPending = false;
+  }
 }
 
-async function startCamera(container, result) {
-  stopCamera(); try { cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }); const video = h("video", { class: "camera", autoplay: true, playsInline: true, muted: true }); video.srcObject = cameraStream; const capture = button(t("capture"), async () => { const canvas = document.createElement("canvas"); canvas.width = Math.min(video.videoWidth, 1600); canvas.height = Math.round(canvas.width * video.videoHeight / video.videoWidth); canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height); try { const pairing = await api("/api/v1/pairing/decode-image", post({ imageBase64: canvas.toDataURL("image/jpeg", 0.82) })); stopCamera(); container.replaceChildren(); showPairingInspection(pairing, result); } catch (error) { showError(error, container); } }); container.replaceChildren(video, h("div", { class: "row-wrap" }, capture)); } catch { container.replaceChildren(h("div", { class: "notice error" }, h("p", { text: t("cameraUnavailable") }))); }
+function startPairingPolling(container) {
+  stopPairingPolling();
+  if (!pairingSession || pairingSession.acceptance) return;
+  pairingTimer = window.setInterval(() => checkPairingStatus(container), 3000);
 }
-function stopCamera() { if (cameraStream) for (const track of cameraStream.getTracks()) track.stop(); cameraStream = null; }
+
+function stopPairingPolling() { if (pairingTimer) window.clearInterval(pairingTimer); pairingTimer = null; }
+
+async function resetPairing(container) {
+  stopPairingPolling(); pairingSession = null; container.replaceChildren(); render();
+}
 
 function contactsPanel() {
   const active = new Set(state.policy.active.partners); const pending = new Set(state.policy.pending?.policy?.partners || []);
@@ -498,7 +535,7 @@ for (const languageButton of languageButtons) languageButton.addEventListener("c
 });
 
 window.addEventListener("hashchange", () => { const target = location.hash.slice(1); if (NAV.some(([name]) => name === target)) navigate(target); });
-window.addEventListener("beforeunload", stopCamera);
+window.addEventListener("beforeunload", stopPairingPolling);
 
 view.replaceChildren(h("p", { class: "muted", text: t("loading") }));
 loadState().catch((error) => { view.setAttribute("aria-busy", "false"); view.replaceChildren(h("div", { class: "panel error-boundary" }, h("h1", { text: "Breaker" }), h("p", { text: errorMessage(error) }), button(t("retry"), () => location.reload()))); });

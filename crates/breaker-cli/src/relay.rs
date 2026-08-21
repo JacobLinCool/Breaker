@@ -3,8 +3,8 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use breaker_core::{
-    Breaker, BreakerError, Grant, Identity, Request as SignedRequest, Result, now,
-    relay_deny_message, validate_relay_url,
+    Breaker, BreakerError, Grant, Identity, PairingInvitation, Request as SignedRequest, Result,
+    now, relay_deny_message, validate_relay_url,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,14 @@ pub struct RelayHealth {
     pub service: String,
     pub protocol: u32,
     pub relay_api: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRelayStatus {
+    pub status: String,
+    pub acceptance_token: Option<String>,
+    pub expires_at: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -70,13 +78,40 @@ impl VerifiedRequest {
 pub fn check_health(relay: &str) -> Result<RelayHealth> {
     validate_relay_url(relay)?;
     let health: RelayHealth = unsigned_get(relay, "/api/health")?;
-    if health.service != "breaker-relay" || health.protocol != 1 || health.relay_api != 2 {
+    if health.service != "breaker-relay" || health.protocol != 1 || health.relay_api != 3 {
         return Err(BreakerError::Relay(format!(
             "unsupported relay: service={}, protocol={}, relayApi={}",
             health.service, health.protocol, health.relay_api
         )));
     }
     Ok(health)
+}
+
+pub fn publish_pairing_invitation(
+    relay: &str,
+    invitation: &PairingInvitation,
+    code: &str,
+) -> Result<()> {
+    let body = serde_json::to_string(&serde_json::json!({
+        "token": invitation.encode()?,
+        "code": code,
+    }))
+    .map_err(|error| BreakerError::Relay(error.to_string()))?;
+    expect_success(relay_post(relay, "/api/pairing/invitations", &body)?)
+}
+
+pub fn poll_pairing_acceptance(
+    relay: &str,
+    pairing_id: &str,
+    identity: &Identity,
+) -> Result<PairingRelayStatus> {
+    relay_get(
+        relay,
+        &format!("/api/pairing/invitations/{pairing_id}/acceptance"),
+        identity,
+        "PAIRING",
+        pairing_id,
+    )
 }
 
 pub fn publish_request(relay: &str, token: &str) -> Result<()> {

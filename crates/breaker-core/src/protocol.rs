@@ -35,6 +35,10 @@ pub fn relay_push_message(
     format!("BRRELAY1-PUSH-{action}:{partner}:{endpoint_hash}:{timestamp}")
 }
 
+pub fn relay_pairing_message(pairing_id: &str, timestamp: &str) -> String {
+    format!("BRRELAY1-PAIRING:{pairing_id}:{timestamp}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub payload: RequestPayload,
@@ -629,25 +633,49 @@ mod tests {
     /// Regenerate with `BREAKER_UPDATE_VECTORS=1 cargo test -p breaker-core`.
     #[test]
     fn protocol_vectors_match_the_committed_file() {
-        use crate::pairing::{PairingCode, PairingPayload};
+        use crate::pairing::{
+            PairingAcceptance, PairingAcceptancePayload, PairingInvitation,
+            PairingInvitationPayload,
+        };
         use std::fmt::Write as _;
 
         let requester = Identity::from_secret([7_u8; 32]);
         let partner = Identity::from_secret([11_u8; 32]);
 
-        let pairing = PairingCode::from_payload(
-            &partner,
-            PairingPayload {
+        let invitation = PairingInvitation::from_payload(
+            &requester,
+            PairingInvitationPayload {
                 version: 1,
                 pairing_id: "pair_vector000000001".to_owned(),
-                public_key: partner.public_key.clone(),
-                display_name: "Alex 林".to_owned(),
+                requester: requester.public_key.clone(),
+                requester_display_name: "Jacob".to_owned(),
+                relay_origin: "https://breaker.example".to_owned(),
+                code_hash: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+                    .to_owned(),
                 issued_at: 1_700_000_042,
                 expires_at: 1_700_000_642,
             },
         )
-        .expect("pairing vector");
-        let pairing_bytes = pairing.payload_bytes().expect("pairing payload bytes");
+        .expect("pairing invitation vector");
+        let invitation_bytes = invitation
+            .payload_bytes()
+            .expect("pairing invitation payload bytes");
+        let acceptance = PairingAcceptance::from_payload(
+            &partner,
+            PairingAcceptancePayload {
+                version: 1,
+                pairing_id: invitation.payload.pairing_id.clone(),
+                requester: requester.public_key.clone(),
+                partner: partner.public_key.clone(),
+                partner_display_name: "Alex 林".to_owned(),
+                issued_at: 1_700_000_100,
+                expires_at: invitation.payload.expires_at,
+            },
+        )
+        .expect("pairing acceptance vector");
+        let acceptance_bytes = acceptance
+            .payload_bytes()
+            .expect("pairing acceptance payload bytes");
 
         let base = RequestPayload {
             version: 2,
@@ -755,6 +783,11 @@ mod tests {
                 &partner,
             ),
             (
+                "pairing",
+                relay_pairing_message(&invitation.payload.pairing_id, "1700000042"),
+                &requester,
+            ),
+            (
                 "push-subscribe",
                 relay_push_message(
                     "SUBSCRIBE",
@@ -801,9 +834,15 @@ mod tests {
         );
         let _ = writeln!(
             document,
-            "  \"pairing\": {{ \"token\": \"{}\", \"payloadHex\": \"{}\" }},",
-            pairing.encode().expect("pairing token"),
-            hex(&pairing_bytes),
+            "  \"pairingInvitation\": {{ \"token\": \"{}\", \"payloadHex\": \"{}\" }},",
+            invitation.encode().expect("pairing invitation token"),
+            hex(&invitation_bytes),
+        );
+        let _ = writeln!(
+            document,
+            "  \"pairingAcceptance\": {{ \"token\": \"{}\", \"payloadHex\": \"{}\" }},",
+            acceptance.encode().expect("pairing acceptance token"),
+            hex(&acceptance_bytes),
         );
         document.push_str("  \"tokens\": [\n");
         for (index, (name, kind, token, payload_hex)) in cases.iter().enumerate() {

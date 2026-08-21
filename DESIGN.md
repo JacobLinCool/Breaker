@@ -27,7 +27,6 @@ colors:
   neutral-status: "#ebe6dc"
   code-ink: "#5e452d"
   manual-token-ink: "#4d3d2b"
-  camera-surface: "#1e2825"
   success-ink: "#245243"
   error-ink: "#762f28"
   reason-surface: "#f1ece2"
@@ -274,12 +273,17 @@ components:
     textColor: "{colors.inverse-text}"
     rounded: "{rounded.status}"
     padding: "18px"
-  companion-pairing-code:
-    backgroundColor: "{colors.token-surface}"
-    textColor: "{colors.manual-token-ink}"
+  companion-pairing-step:
+    backgroundColor: "{colors.accent-soft}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.status}"
+    padding: "17px"
+  companion-short-code-field:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.ink}"
     typography: "{typography.mono}"
     rounded: "{rounded.field}"
-    padding: "12px"
+    padding: "11px 12px"
 ---
 
 # Design System: Breaker
@@ -294,7 +298,7 @@ The shipped shell is task-first. The home view puts one consolidated quota surfa
 
 The system treats Traditional Chinese and English as equal layouts. Long names and reasons may reflow, but navigation, confirmation, recovery, and security meaning must remain intact.
 
-The Companion PWA extends the same quiet console into a phone-first approval surface. Its first view is the verified Inbox, not a dashboard. Pairing and notification setup live in their own bottom-navigation destinations, while grant and decline confirmation remain inline so the exact decision never disappears behind a modal.
+The Companion PWA extends the same quiet console into a phone-first approval surface. Its first view is the verified Inbox, not a dashboard. Pairing accepts a desktop invitation through the phone's system camera or a short code; it never displays a QR for a desktop to scan. Pairing and notification setup live in their own bottom-navigation destinations, while grant and decline confirmation remain inline so the exact decision never disappears behind a modal.
 
 **Key Characteristics:**
 
@@ -452,7 +456,7 @@ The Companion uses the same canvas, serif orientation, evergreen action color, 1
 
 ### Companion Render, Forms, and Focus
 
-All stateful replacement flows through one render coordinator. Before the route body is rebuilt, it captures every identified input, select, and textarea value plus checkbox state and text selection; after replacement it restores that state. Focus resolution is deterministic: an explicit semantic target wins, then a stable focus key, then an element id. Route changes target main; grant/deny review targets the inline confirmation band; back and completed decisions target the request; pairing targets the refreshed panel or verified candidate; notices, errors, and reset target their replacement region. The asynchronously populated notification panel restores deferred focus when its controls arrive. Every programmatic focus uses `preventScroll`.
+All stateful replacement flows through one render coordinator. Before the route body is rebuilt, it captures every identified input, select, and textarea value plus checkbox state and text selection; after replacement it restores that state. Focus resolution is deterministic: an explicit semantic target wins, then a stable focus key, then an element id. Route changes target main; grant/deny review targets the inline confirmation band; back and completed decisions target the request; pairing targets the short-code field, verified invitation review, or completion state; notices, errors, and reset target their replacement region. The asynchronously populated notification panel restores deferred focus when its controls arrive. Every programmatic focus uses `preventScroll`.
 
 ### Companion Proof-Derived Decisions and Push
 
@@ -464,7 +468,7 @@ Notification permission is requested only from a named action after platform gui
 
 Device reset is fail-closed. When a push subscription exists, the Companion keeps the signing identity and verified contacts until the signed server subscription removal and browser unsubscribe both succeed; offline or partial failure retains all device data and focuses a localized recovery error. Only then may IndexedDB identity deletion return the app to onboarding.
 
-The service worker uses a content-addressed cache name derived from the built index, app bundle, stylesheet, manifest, and icon; activation removes older shell caches. Navigation falls back to the cached canonical `/` shell, never a second `/index.html` key. API traffic is never cached and becomes an explicit 503 `no-store` response offline; other GET assets are network-first with cache recovery. A cold-offline Inbox ends in a named unavailable state with Retry rather than a permanent skeleton, decisions stay disabled, and Pairing still exposes the locally signed code while describing why QR generation is unavailable.
+The service worker uses a content-addressed cache name derived from the built index, app bundle, stylesheet, manifest, and icon; activation removes older shell caches. Navigation falls back to the cached canonical `/` shell, never a second `/index.html` key. API traffic is never cached and becomes an explicit 503 `no-store` response offline; other GET assets are network-first with cache recovery. A cold-offline Inbox ends in a named unavailable state with Retry rather than a permanent skeleton, and decisions stay disabled. Pairing requires the online relay; a signed phone acceptance is persisted before publication and remains an explicit retry state after interruption.
 
 ## Do's and Don'ts
 
@@ -480,6 +484,7 @@ The service worker uses a content-addressed cache name derived from the built in
 - **Do** derive Companion granted and declined labels from locally verified decision proofs, never from relay status alone.
 - **Do** keep push text generic in the saved locale and keep cold-offline, notification, and reset recovery actions visible.
 - **Do** keep the Companion shell cache content-addressed, canonical at `/`, and strictly separate from uncached API traffic.
+- **Do** start pairing on the protected desktop, scan with the phone's system camera, and keep desktop import separate from policy authorization.
 
 ### Don't:
 
@@ -488,6 +493,7 @@ The service worker uses a content-addressed cache name derived from the built in
 - **Don't** expose BRREQ1, BRGRANT1, BRDENY1, hashes, receipts, or keys outside direct-exchange steps or “Verified security details.”
 - **Don't** silently switch from relay to direct exchange, dismiss a polling failure, or imply protection before the hook actually pings.
 - **Don't** apply policy or integration changes from editable inputs without a fresh exact preview.
+- **Don't** ask a desktop browser to scan a phone QR or let the public Companion present itself as the protected owner App.
 - **Don't** rely on color, animation, placeholder text, or icon-only controls to communicate state or action.
 - **Don't** clear a Companion identity while an existing push subscription cannot be removed completely.
 - **Don't** place requester identity, reason, quota, policy data, keys, decision amount, or signed material in push copy.

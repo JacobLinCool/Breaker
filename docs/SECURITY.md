@@ -46,16 +46,17 @@ gate it, and each covers something the others do not:
 | `Content-Type: application/json` | POST | `text/plain` is CORS-safelisted and JSON is not, so this alone blocks the simple-request CSRF and every HTML form |
 
 - **This server must never return an `Access-Control-*` header.** One such line would delete the session-token defence entirely.
-- Responses carry a no-default CSP, self-only script/style/connect, blob-only generated QR images, `frame-ancestors 'none'`, and `X-Frame-Options: DENY`.
+- Responses carry a no-default CSP, self-only script/style/connect, blob-only generated invitation QR images, `frame-ancestors 'none'`, and `X-Frame-Options: DENY`.
 - The App builds its DOM with `createElement` and `textContent`. The Rust-generated QR SVG is loaded as a blob image, never inserted as markup.
 - A grant or denial accepts only a one-use server-side display receipt bound to the exact verified token shown. This closes display-to-sign substitution and double-submit races.
-- QR image bodies are bounded before base64 decode, decoded images are limited to 1 MB and 2048×2048, and exactly one readable QR is required. Pairing validation still verifies the decoded token and signature.
 - All user-facing API errors are stable codes and recovery actions. Storage and cryptographic library messages remain in local diagnostics, not the browser.
 
 ### Pairing and integration
 
-- `BRPAIR1` is self-signed by the private key matching its embedded public key and expires within ten minutes.
-- Fingerprint confirmation precedes import. Import never authorizes; partner authorization is a separate confirmed policy change.
+- A desktop `BRPAIR1` invitation is signed by its embedded requester, bound to one exact relay origin and a 60-bit short-code hash, and expires within ten minutes. The full token is carried in a URL fragment, so it does not enter the relay's request path or query log.
+- A phone `BRPAIRACCEPT1` is signed by its embedded partner and binds the exact pairing id, requester, and expiry. D1 accepts only one phone; identical retry is idempotent and a competing acceptance conflicts.
+- Desktop polling requires a fresh requester signature in the separate `PAIRING` read scope. The desktop re-verifies both signatures and bindings before import.
+- Fingerprint confirmation precedes the phone acceptance and the desktop import. Import never authorizes; partner authorization is a separate confirmed policy change.
 - Integration previews hash the complete proposed JSON. Apply recomputes the preview, backs up the current file, atomically merges while preserving unrelated hooks, reparses, and records install state.
 - Unsupported agent versions, malformed JSON, disabled hooks, permission failures, and changed preview hashes fail closed. Codex user approval in `/hooks` is not bypassed.
 
@@ -64,9 +65,12 @@ gate it, and each covers something the others do not:
 - `crypto.subtle.generateKey({name: "Ed25519"}, false, ...)` creates a
   non-exportable private key. IndexedDB persists the `CryptoKey` by structured
   clone; no raw private bytes, desktop key, recovery key, or cloud key exists.
-- A phone-generated `BRPAIR1` is self-signed and still requires fingerprint
-  confirmation and separate desktop policy authorization. Mutual import stores
-  a verified display name locally; a relay-supplied name is never rendered.
+- The Companion never generates an owner invitation. It verifies the desktop
+  `BRPAIR1` locally, signs only a matching `BRPAIRACCEPT1`, and saves those exact
+  bytes before relay publication. Names shown during pairing come only from
+  verified signed objects; relay JSON never supplies them. The phone stores the
+  requester contact only after the acceptance is acknowledged, while desktop
+  policy authorization remains separate.
 - Inbox response fields are advisory. The PWA decodes the signed token, verifies
   the requester signature, and checks the embedded partner before rendering
   human decision fields or enabling actions. A returned `granted` or `denied`

@@ -1,10 +1,9 @@
 use crate::{integration, relay};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use breaker_core::{
-    Agent, Breaker, BreakerError, Denial, Locale, PairingCode, Policy, PreferredTransport,
-    RequestOptions, Result, now, random_secret,
+    Agent, Breaker, BreakerError, Denial, Locale, PairingAcceptance, PairingInvitation, Policy,
+    PreferredTransport, RequestOptions, Result, format_pairing_code, generate_pairing_code, now,
+    pairing_code_hash, random_secret,
 };
-use image::GenericImageView;
 use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,12 +16,10 @@ use tiny_http::{Header, Method, Request as HttpRequest, Response, Server, Status
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#20312c"/><text x="32" y="44" fill="#fffaf1" font-family="Georgia,serif" font-size="38" font-weight="700" text-anchor="middle">B</text></svg>"##;
 const SESSION_PLACEHOLDER: &str = "__BREAKER_SESSION__";
 const SESSION_HEADER: &str = "X-Breaker-Session";
 const MAX_JSON_BODY: u64 = 32 * 1024;
-const MAX_QR_BODY: u64 = 1_500_000;
-const MAX_QR_IMAGE_BYTES: usize = 1_000_000;
-const MAX_QR_DIMENSION: u32 = 2_048;
 const MAX_RECEIPTS: usize = 128;
 
 struct App<'a> {
@@ -38,8 +35,17 @@ struct App<'a> {
 
 #[derive(Clone)]
 enum DisplayReceipt {
-    Request { token: String, relay_source: bool },
-    Pairing { token: String },
+    Request {
+        token: String,
+        relay_source: bool,
+    },
+    PairingInvitation {
+        token: String,
+    },
+    PairingAcceptance {
+        invitation_token: String,
+        acceptance_token: String,
+    },
 }
 
 #[derive(Clone)]
@@ -92,6 +98,15 @@ impl<'a> App<'a> {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(id)
+            .ok_or_else(|| BreakerError::InvalidToken("display receipt is stale".to_owned()))
+    }
+
+    fn get_receipt(&self, id: &str) -> Result<DisplayReceipt> {
+        self.receipts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(id)
+            .cloned()
             .ok_or_else(|| BreakerError::InvalidToken("display receipt is stale".to_owned()))
     }
 }
@@ -173,6 +188,9 @@ fn handle(mut request: HttpRequest, app: &App<'_>) -> Result<()> {
             respond(request, 200, "text/javascript; charset=utf-8", APP_JS)
         }
         (&Method::Get, "/style.css") => respond(request, 200, "text/css; charset=utf-8", STYLE_CSS),
+        (&Method::Get, "/favicon.svg") => {
+            respond(request, 200, "image/svg+xml; charset=utf-8", FAVICON_SVG)
+        }
         _ => respond_error(request, 404, "not_found", &[], &["goHome"]),
     }
 }
@@ -257,27 +275,78 @@ fn route_api(request: &mut HttpRequest, app: &App<'_>, path: &str) -> Result<(u1
         }
         (&Method::Post, "/api/v1/pairing/create") => {
             let _: EmptyInput = read_json(request, MAX_JSON_BODY)?;
-            let pairing = app.breaker.create_pairing_code(now())?;
-            let token = pairing.encode()?;
+            let relay_url = configured_relay(app.breaker)?;
+            relay::check_health(&relay_url)?;
+            let code = generate_pairing_code();
+            let invitation = app.breaker.create_pairing_invitation(
+                &relay_url,
+                &pairing_code_hash(&code)?,
+                now(),
+            )?;
+            relay::publish_pairing_invitation(&relay_url, &invitation, &code)?;
+            let token = invitation.encode()?;
+            let receipt = app.remember(DisplayReceipt::PairingInvitation {
+                token: token.clone(),
+            });
+            let deep_link = format!(
+                "{}/#pair/{token}",
+                invitation.payload.relay_origin.trim_end_matches('/')
+            );
             Ok((
                 201,
                 json!({
-                    "pairingCode": token,
-                    "qrSvg": pairing_qr(&pairing)?,
-                    "fingerprint": pairing.fingerprint(),
-                    "displayName": pairing.payload.display_name,
-                    "expiresAt": pairing.payload.expires_at,
+                    "receipt": receipt,
+                    "pairingCode": format_pairing_code(&code)?,
+                    "qrSvg": pairing_qr(&deep_link)?,
+                    "expiresAt": invitation.payload.expires_at,
                 }),
             ))
         }
-        (&Method::Post, "/api/v1/pairing/inspect") => {
-            let input: PairingTokenInput = read_json(request, MAX_JSON_BODY)?;
-            pairing_inspection(app, &input.pairing_code)
-        }
-        (&Method::Post, "/api/v1/pairing/decode-image") => {
-            let input: ImageInput = read_json(request, MAX_QR_BODY)?;
-            let token = decode_qr_image(&input.image_base64)?;
-            pairing_inspection(app, &token)
+        (&Method::Post, "/api/v1/pairing/status") => {
+            let input: PairingStatusInput = read_json(request, MAX_JSON_BODY)?;
+            let DisplayReceipt::PairingInvitation { token } = app.get_receipt(&input.receipt)?
+            else {
+                return Err(BreakerError::InvalidToken(
+                    "receipt is not a pairing invitation".to_owned(),
+                ));
+            };
+            let invitation = PairingInvitation::decode(&token)?;
+            invitation.inspect(now())?;
+            let identity = app.breaker.identity()?;
+            if invitation.payload.requester != identity.public_key {
+                return Err(BreakerError::WrongRequester);
+            }
+            let status = relay::poll_pairing_acceptance(
+                &invitation.payload.relay_origin,
+                &invitation.payload.pairing_id,
+                &identity,
+            )?;
+            let Some(acceptance_token) = status.acceptance_token else {
+                return Ok((
+                    200,
+                    json!({
+                        "status": status.status,
+                        "expiresAt": status.expires_at,
+                    }),
+                ));
+            };
+            let acceptance = PairingAcceptance::decode(&acceptance_token)?;
+            acceptance.inspect_for(&invitation, now())?;
+            let acceptance_receipt = app.remember(DisplayReceipt::PairingAcceptance {
+                invitation_token: token,
+                acceptance_token,
+            });
+            Ok((
+                200,
+                json!({
+                    "status": "accepted",
+                    "receipt": acceptance_receipt,
+                    "displayName": acceptance.payload.partner_display_name,
+                    "publicKey": acceptance.payload.partner,
+                    "fingerprint": acceptance.partner_fingerprint(),
+                    "expiresAt": acceptance.payload.expires_at,
+                }),
+            ))
         }
         (&Method::Post, "/api/v1/pairing/import") => {
             let input: PairingImportInput = read_json(request, MAX_JSON_BODY)?;
@@ -286,18 +355,26 @@ fn route_api(request: &mut HttpRequest, app: &App<'_>, path: &str) -> Result<(u1
                     "fingerprint confirmation is required".to_owned(),
                 ));
             }
-            let DisplayReceipt::Pairing { token } = app.take_receipt(&input.receipt)? else {
+            let DisplayReceipt::PairingAcceptance {
+                invitation_token,
+                acceptance_token,
+            } = app.take_receipt(&input.receipt)?
+            else {
                 return Err(BreakerError::InvalidToken(
-                    "receipt is not a pairing preview".to_owned(),
+                    "receipt is not a pairing acceptance".to_owned(),
                 ));
             };
-            let pairing = app.breaker.import_pairing_code(&token, now())?;
+            let acceptance = app.breaker.import_pairing_acceptance(
+                &invitation_token,
+                &acceptance_token,
+                now(),
+            )?;
             Ok((
                 201,
                 json!({
                     "contact": {
-                        "displayName": pairing.payload.display_name,
-                        "publicKey": pairing.payload.public_key,
+                        "displayName": acceptance.payload.partner_display_name,
+                        "publicKey": acceptance.payload.partner,
                         "authorized": false,
                     }
                 }),
@@ -614,24 +691,6 @@ fn state_json(breaker: &Breaker) -> Result<Value> {
     }))
 }
 
-fn pairing_inspection(app: &App<'_>, token: &str) -> Result<(u16, Value)> {
-    let pairing = PairingCode::decode(token)?;
-    pairing.inspect(now())?;
-    let receipt = app.remember(DisplayReceipt::Pairing {
-        token: token.to_owned(),
-    });
-    Ok((
-        200,
-        json!({
-            "receipt": receipt,
-            "displayName": pairing.payload.display_name,
-            "publicKey": pairing.payload.public_key,
-            "fingerprint": pairing.fingerprint(),
-            "expiresAt": pairing.payload.expires_at,
-        }),
-    ))
-}
-
 fn request_view(
     breaker: &Breaker,
     request: breaker_core::Request,
@@ -683,8 +742,8 @@ fn configured_relay(breaker: &Breaker) -> Result<String> {
         .ok_or_else(|| BreakerError::Relay("relay is not configured".to_owned()))
 }
 
-fn pairing_qr(pairing: &PairingCode) -> Result<String> {
-    let code = QrCode::new(pairing.encode()?.as_bytes())
+fn pairing_qr(value: &str) -> Result<String> {
+    let code = QrCode::new(value.as_bytes())
         .map_err(|error| BreakerError::InvalidToken(error.to_string()))?;
     Ok(code
         .render::<svg::Color>()
@@ -692,38 +751,6 @@ fn pairing_qr(pairing: &PairingCode) -> Result<String> {
         .dark_color(svg::Color("#22352f"))
         .light_color(svg::Color("#fffaf1"))
         .build())
-}
-
-fn decode_qr_image(value: &str) -> Result<String> {
-    let encoded = value.split_once(',').map_or(value, |(_, encoded)| encoded);
-    let bytes = STANDARD
-        .decode(encoded)
-        .map_err(|_| BreakerError::InvalidToken("QR image is not valid base64".to_owned()))?;
-    if bytes.len() > MAX_QR_IMAGE_BYTES {
-        return Err(BreakerError::InvalidToken(
-            "QR image is too large".to_owned(),
-        ));
-    }
-    let image = image::load_from_memory(&bytes)
-        .map_err(|_| BreakerError::InvalidToken("QR image format is not supported".to_owned()))?;
-    let (width, height) = image.dimensions();
-    if width == 0 || height == 0 || width > MAX_QR_DIMENSION || height > MAX_QR_DIMENSION {
-        return Err(BreakerError::InvalidToken(
-            "QR image dimensions are outside the allowed range".to_owned(),
-        ));
-    }
-    let mut prepared = rqrr::PreparedImage::prepare(image.to_luma8());
-    let mut grids = prepared.detect_grids();
-    if grids.len() != 1 {
-        return Err(BreakerError::InvalidToken(
-            "QR image must contain exactly one readable code".to_owned(),
-        ));
-    }
-    let (_, content) = grids
-        .remove(0)
-        .decode()
-        .map_err(|_| BreakerError::InvalidToken("QR code could not be decoded".to_owned()))?;
-    Ok(content)
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(request: &mut HttpRequest, limit: u64) -> Result<T> {
@@ -806,14 +833,8 @@ struct EmptyInput {}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PairingTokenInput {
-    pairing_code: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ImageInput {
-    image_base64: String,
+struct PairingStatusInput {
+    receipt: String,
 }
 
 #[derive(Deserialize)]
@@ -1026,11 +1047,11 @@ fn respond(request: HttpRequest, status: u16, content_type: &str, body: &str) ->
         ("X-Content-Type-Options", "nosniff"),
         ("X-Frame-Options", "DENY"),
         ("Referrer-Policy", "no-referrer"),
-        ("Permissions-Policy", "camera=(self)"),
+        ("Permissions-Policy", "camera=()"),
         (
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; form-action 'none'; \
+             img-src 'self' blob:; base-uri 'none'; form-action 'none'; \
              frame-ancestors 'none'",
         ),
     ];
@@ -1048,8 +1069,6 @@ fn respond(request: HttpRequest, status: u16, content_type: &str, body: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{DynamicImage, ImageFormat, Luma};
-    use std::io::Cursor;
 
     #[test]
     fn loopback_hosts_are_normalized_but_foreign_hosts_are_not_allowed() {
@@ -1065,18 +1084,10 @@ mod tests {
     }
 
     #[test]
-    fn qr_images_are_decoded_in_rust_and_bounded() {
-        let expected = "BRPAIR1-local-qr-round-trip";
-        let qr = QrCode::new(expected.as_bytes()).expect("qr");
-        let image = qr.render::<Luma<u8>>().min_dimensions(320, 320).build();
-        let mut png = Cursor::new(Vec::new());
-        DynamicImage::ImageLuma8(image)
-            .write_to(&mut png, ImageFormat::Png)
-            .expect("png");
-        let encoded = STANDARD.encode(png.into_inner());
-        assert_eq!(decode_qr_image(&encoded).expect("decode"), expected);
-
-        let oversized = STANDARD.encode(vec![0_u8; MAX_QR_IMAGE_BYTES + 1]);
-        assert!(decode_qr_image(&oversized).is_err());
+    fn pairing_qr_encodes_the_phone_deep_link() {
+        let link = "https://breaker.example/#pair/BRPAIR1-example";
+        let svg = pairing_qr(link).expect("qr");
+        assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
+        assert!(svg.contains("#22352f"));
     }
 }

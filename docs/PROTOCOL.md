@@ -19,21 +19,47 @@ carry signed objects; only a configured partner signature can add quota.
 
 ## Pairing
 
-A ten-minute `BRPAIR1-` code contains fixed-arity CBOR plus the creator's
-Ed25519 signature. The embedded public key verifies its own pairing payload:
+Pairing is a two-signature handshake initiated by the protected desktop. The
+desktop never needs a camera, and the public Companion never creates an owner
+invitation.
+
+The desktop signs a ten-minute `BRPAIR1-` invitation:
 
 | Position | Field | Meaning |
 | --- | --- | --- |
 | 0 | `version` | `1`. |
 | 1 | `pairing_id` | Random `pair_...` identifier. |
-| 2 | `public_key` | Identity being introduced and signature verifier. |
-| 3 | `display_name` | Human name shown during fingerprint confirmation. |
-| 4 | `issued_at` | Issue time. |
-| 5 | `expires_at` | At most ten minutes after issue. |
+| 2 | `requester` | Desktop identity and invitation signature verifier. |
+| 3 | `requester_display_name` | Requester name verified and shown on the phone. |
+| 4 | `relay_origin` | Exact HTTPS or loopback HTTP origin for this handshake. |
+| 5 | `code_hash` | SHA-256 of the normalized 12-character short code. |
+| 6 | `issued_at` | Issue time. |
+| 7 | `expires_at` | At most ten minutes after issue. |
 
-The receiving App verifies signature, time window, text safety, and short
-fingerprint before import. Import creates a local contact only. Adding that key
-to `Policy.partners` is a later, explicit authorization action.
+The full token appears only in a QR deep link fragment. As an alternative, a
+60-bit Crockford Base32 code resolves the same invitation through its signed
+hash. The Worker verifies the invitation, its relay audience, code preimage,
+and expiry before storing it.
+
+After locally verifying the desktop signature, origin, time window, display
+name, and short fingerprint, the phone signs a `BRPAIRACCEPT1-` acceptance:
+
+| Position | Field | Meaning |
+| --- | --- | --- |
+| 0 | `version` | `1`. |
+| 1 | `pairing_id` | Exact invitation identifier. |
+| 2 | `requester` | Exact inviting desktop identity. |
+| 3 | `partner` | Phone public key and acceptance signature verifier. |
+| 4 | `partner_display_name` | Partner name shown for desktop confirmation. |
+| 5 | `issued_at` | Acceptance time within the invitation window. |
+| 6 | `expires_at` | Exact invitation expiry. |
+
+The phone persists the exact signed acceptance before posting it. The relay
+stores only the first acceptance and permits an idempotent retry of those same
+bytes. Desktop polling signs
+`BRRELAY1-PAIRING:{pairing_id}:{timestamp}`; the desktop then independently
+verifies both objects and every binding. Import creates a local contact only.
+Adding that key to `Policy.partners` is a later, explicit authorization action.
 
 ## Token encoding
 
@@ -182,9 +208,9 @@ has no nonce store. See [Security](SECURITY.md) for replay and metadata risks.
 ## Browser-first local App
 
 `breaker app` binds a random loopback port and hosts one browser experience for
-setup, owner status and requests, partner Inbox, pairing, direct exchange,
+setup, owner status and requests, pairing invitations, direct exchange,
 relay settings, and integration management. The browser contains no private
-key. It asks the Rust process to generate QR, decode bounded QR images, fetch,
+key. It asks the Rust process to create signed invitations and QR images, fetch,
 verify, display, sign, redeem, and mutate quota.
 
 Every displayed request receives a short-lived server-side receipt bound to the
@@ -206,8 +232,11 @@ The UI never renders raw TOML, SQLite, or cryptographic library errors.
 The optional Companion is served from the relay's own origin, so it needs no
 CORS permission. Its browser generates an Ed25519 pair with a non-exportable
 private `CryptoKey`, stores that key through IndexedDB structured clone, and
-exports only the public key. It creates the same signed `BRPAIR1` wire bytes as
-Rust. Desktop import and policy authorization remain separate actions.
+exports only the public key. It receives a desktop `BRPAIR1` from a system-camera
+deep link or resolves it from the short code, verifies it locally, and creates a
+bound `BRPAIRACCEPT1`. An interrupted acceptance is retried from IndexedDB with
+identical signed bytes. Desktop import and policy authorization remain separate
+actions.
 
 For an Inbox read, the Companion signs `BRRELAY1-INBOX` with its device key. It
 verifies each returned `BRREQ1` token locally, checks that the embedded partner
@@ -234,7 +263,7 @@ key, grant amount, or requester-derived human content.
 Rust creates and consumes authorization objects. TypeScript independently
 decodes and verifies them at the relay. Their only executable agreement is
 [`tests/vectors/protocol.json`](../tests/vectors/protocol.json), which covers
-request version 2, grants, the pairing layout, and every
+request version 2, grants, both pairing layouts, and every
 `BRRELAY1-*` literal.
 
 Any change to payload arity, field order, version gates, prefixes, signed read,

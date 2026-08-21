@@ -55,6 +55,7 @@ h3 { font-size: 1.08rem; line-height: 1.25; }
 p { line-height: 1.55; }
 .lead { max-width: 66ch; margin: 10px 0 0; color: var(--ink-soft); }
 .muted { color: var(--ink-soft); }
+.small { font-size: 0.82rem; }
 .label { color: var(--ink-soft); font-size: 0.76rem; font-weight: 750; }
 .stack { display: grid; gap: 18px; }
 .stack-tight { display: grid; gap: 10px; }
@@ -112,13 +113,23 @@ summary { color: var(--ink-soft); cursor: pointer; font-size: 0.84rem; font-weig
 @keyframes breathe { 50% { background-position: -100% 0; } }
 
 .pairing-panel { display: grid; gap: 18px; }
-.pairing-grid { display: grid; grid-template-columns: minmax(180px, 280px) minmax(0, 1fr); gap: 24px; align-items: center; }
-.pairing-qr { width: 100%; aspect-ratio: 1; border-radius: 12px; background: var(--surface); }
-.pairing-qr-fallback { display: grid; place-items: center; border: 1px dashed var(--line-strong); padding: 24px; color: var(--ink-soft); line-height: 1.5; text-align: center; }
-.pairing-code { display: block; max-height: 120px; overflow: auto; border-radius: 9px; background: #eee8dd; padding: 12px; color: #4d3d2b; font: 0.74rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all; }
+.pairing-entry { display: grid; gap: 18px; }
+.pairing-step { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; border-radius: 12px; background: var(--accent-soft); padding: 17px; }
+.pairing-step h3 { margin-top: 2px; }
+.pairing-step p { margin: 6px 0 0; color: var(--accent); }
+.pairing-step-number { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 50%; background: var(--accent); color: white; font-size: 0.85rem; font-weight: 800; }
+.pairing-divider { display: flex; align-items: center; gap: 12px; color: var(--ink-soft); font-size: 0.76rem; font-weight: 750; text-transform: uppercase; }
+.pairing-divider::before, .pairing-divider::after { height: 1px; flex: 1; background: var(--line); content: ""; }
+.pairing-code-form input { font: 750 1.1rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; text-transform: uppercase; }
 .fingerprint { display: inline-flex; width: fit-content; border-radius: 8px; background: var(--ink); color: var(--surface); padding: 7px 9px; font: 750 0.88rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.07em; }
 .fingerprint.small { font-size: 0.7rem; }
 .candidate { display: grid; gap: 10px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 18px; }
+.candidate-name { font: 700 clamp(1.5rem, 6vw, 2.1rem)/1.1 var(--display); }
+.pairing-complete { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; align-items: start; border-radius: 12px; background: var(--accent-soft); padding: 18px; }
+.pairing-complete-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 50%; background: var(--accent); color: white; font-size: 1.1rem; font-weight: 800; }
+.pairing-complete-mark svg { width: 19px; height: 19px; }
+.pairing-complete p { margin: 6px 0 0; color: var(--accent); }
+.pairing-complete .button { grid-column: 2; justify-self: start; }
 .contact-list { display: grid; gap: 0; margin: 14px 0 0; padding: 0; list-style: none; }
 .contact-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; border-top: 1px solid var(--line); padding: 14px 0; }
 .contact-security { grid-column: 1 / -1; }
@@ -138,8 +149,7 @@ summary { color: var(--ink-soft); cursor: pointer; font-size: 0.84rem; font-weig
   .page-header { align-items: stretch; flex-direction: column; }
   .page-header > .button { width: 100%; }
   .request-heading { gap: 10px; }
-  .decision-controls, .grant-select, .pairing-grid { grid-template-columns: 1fr; }
-  .pairing-qr { width: min(100%, 260px); justify-self: center; }
+  .decision-controls, .grant-select { grid-template-columns: 1fr; }
   .decision-controls > .button, .grant-select .button { width: 100%; }
   .facts { gap: 12px; }
   .action-row .button { flex: 1 1 140px; }

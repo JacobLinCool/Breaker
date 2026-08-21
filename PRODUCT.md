@@ -35,7 +35,7 @@ Breaker is a local-first coordination tool, not a punishment mechanism and not a
 - The home screen explains quota, reset time, checkpoint, integration health, and one recommended next action.
 - Requests support relay and offline transports. Relay-visible reasons require explicit consent; a user may instead choose to explain privately.
 - Partners can inspect verified requests, grant within the signed limit, or sign a denial.
-- Pairing uses a short-lived, self-signed `BRPAIR1` payload and separates importing a contact from authorizing that contact.
+- Pairing is initiated only by the protected desktop. The local App displays a short-lived signed invitation as QR plus a 12-character code; the partner scans or enters it on the phone, verifies the requester, and signs a bound acceptance. Desktop contact import and partner authorization remain separate actions.
 - The server accepts loopback traffic only and enforces Host, Origin, session, JSON content type, CSP, frame, and no-CORS boundaries.
 - The embedded interface has no CDN or Node runtime dependency.
 - Companion notifications never contain names, reasons, quota, policy identifiers, public keys, or signed tokens. Those fields are fetched after opening and verified locally before display.

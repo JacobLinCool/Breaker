@@ -1,20 +1,29 @@
 import {
   createGrantToken,
-  createPairingToken,
+  createPairingAcceptance,
   encodeRelayDenyMessage,
   encodeRelayPushMessage,
   encodeRelayReadMessage,
+  normalizePairingCode,
   pairingFingerprint,
   publicKeyText,
   sha256Hex,
   signRelayMessage,
   verifyGrantForRequest,
-  verifyPairingToken,
+  verifyPairingAcceptance,
+  verifyPairingInvitation,
   verifyRelayDenial,
   verifyRequestToken,
 } from "../src/protocol";
 import type { RequestPayload } from "../src/protocol";
-import { deleteIdentity, loadIdentity, saveIdentity } from "./storage";
+import {
+  deleteIdentity,
+  deletePendingPairing,
+  loadIdentity,
+  loadPendingPairing,
+  saveIdentity,
+  savePendingPairing,
+} from "./storage";
 import type { CompanionLocale, DeviceIdentity } from "./storage";
 
 type Route = "inbox" | "pairing" | "settings";
@@ -90,22 +99,28 @@ const COPY = {
     decisionSent: "Your signed decision was delivered.",
     submitting: "Sending your signed decision…",
     requestChanged: "This request changed while you were deciding. Refresh the inbox before acting.",
-    pairingTitle: "Pair this phone while things are calm",
-    pairingBody: "Let desktop Breaker scan this short-lived code, then import the desktop person’s code below so names are verified in both directions.",
-    newCode: "Create a fresh code",
-    creatingCode: "Creating a ten-minute code…",
-    qrUnavailable: "QR is unavailable offline. You can still copy or share the signed pairing code.",
-    copyCode: "Copy pairing code",
-    shareCode: "Share pairing code",
-    copied: "Pairing code copied.",
+    pairingTitle: "Connect to desktop Breaker",
+    pairingBody: "On the computer being protected, open Breaker and choose Invite a partner. Then scan its QR code with this phone’s Camera app.",
+    cameraStep: "Scan with your phone",
+    cameraBody: "The QR code opens this page with a signed, ten-minute invitation. Breaker verifies it on this phone before showing you any name.",
+    shortCode: "Or enter the 12-character code",
+    shortCodeHint: "Example: 4J7K-N2PD-8XQH",
+    continuePairing: "Continue",
+    resolvingCode: "Checking the invitation…",
+    invitationReview: "Confirm who you’re helping",
     fingerprint: "Short fingerprint",
-    importContact: "Confirm the requester",
-    importBody: "Paste the BRPAIR1 code shown by their desktop Breaker. Importing confirms a name; authorization remains a separate desktop decision.",
-    pairingCode: "Their BRPAIR1 code",
-    inspectCode: "Verify code",
-    confirmContact: "Confirm this person",
-    contactConfirmed: "Verified contact saved.",
-    codeExpired: "This pairing code expired. Ask them to create a fresh one.",
+    invitationExpires: "Invitation expires",
+    acceptPartner: "Become their partner",
+    accepting: "Signing and sending your acceptance…",
+    pairingComplete: "Your phone is connected",
+    pairingCompleteBody: "Return to the computer. The owner still needs to confirm your name and explicitly allow you to approve requests.",
+    compareFingerprint: "Tell the owner this fingerprint so they can compare it before importing you.",
+    retryAcceptance: "Send again",
+    differentInvitation: "Use a different invitation",
+    pendingAcceptance: "A signed acceptance is still waiting to be delivered. Send it again or choose Use a different invitation before scanning another code.",
+    codeExpired: "This invitation expired. Ask them to create a fresh one on the computer.",
+    invalidInvitation: "This invitation could not be verified. Scan a fresh QR code from desktop Breaker.",
+    wrongRelay: "This invitation belongs to a different Breaker relay and was blocked.",
     verifiedName: "Verified name",
     contacts: "Verified people",
     notifications: "Notifications",
@@ -181,22 +196,28 @@ const COPY = {
     decisionSent: "已送出你簽署的決定。",
     submitting: "正在送出你簽署的決定……",
     requestChanged: "你決定期間，這筆請求已經變更。請重新整理後再操作。",
-    pairingTitle: "在平靜的時候先完成配對",
-    pairingBody: "讓電腦上的 Breaker 掃描這組短效配對碼，再把對方電腦顯示的配對碼匯入下方，雙方名稱才都有驗證。",
-    newCode: "產生新的配對碼",
-    creatingCode: "正在產生十分鐘配對碼……",
-    qrUnavailable: "離線時無法產生 QR；你仍可複製或分享已簽署的配對碼。",
-    copyCode: "複製配對碼",
-    shareCode: "分享配對碼",
-    copied: "已複製配對碼。",
+    pairingTitle: "連接電腦上的 Breaker",
+    pairingBody: "請在真正受到保護的電腦上開啟 Breaker，選擇「邀請夥伴」，再用這支手機的相機掃描電腦顯示的 QR Code。",
+    cameraStep: "用手機掃描",
+    cameraBody: "QR Code 會帶你回到這個頁面，並附上一份已簽署、十分鐘有效的邀請。Breaker 會先在手機上驗證，再顯示對方姓名。",
+    shortCode: "或輸入 12 碼配對碼",
+    shortCodeHint: "例如：4J7K-N2PD-8XQH",
+    continuePairing: "繼續",
+    resolvingCode: "正在檢查邀請……",
+    invitationReview: "確認你要協助的人",
     fingerprint: "短指紋",
-    importContact: "確認請求者",
-    importBody: "貼上對方電腦 Breaker 顯示的 BRPAIR1 配對碼。匯入只確認姓名；是否授權仍由電腦端另外決定。",
-    pairingCode: "對方的 BRPAIR1 配對碼",
-    inspectCode: "驗證配對碼",
-    confirmContact: "確認這個人",
-    contactConfirmed: "已儲存驗證過的聯絡人。",
-    codeExpired: "這組配對碼已失效，請對方重新產生。",
+    invitationExpires: "邀請失效時間",
+    acceptPartner: "成為對方的夥伴",
+    accepting: "正在簽署並送出你的接受……",
+    pairingComplete: "手機已連接",
+    pairingCompleteBody: "請回到電腦。擁有者仍須確認你的姓名，並明確授權你可以核准請求。",
+    compareFingerprint: "請把這組指紋告訴電腦擁有者，讓對方在匯入你之前進行比對。",
+    retryAcceptance: "重新送出",
+    differentInvitation: "改用其他邀請",
+    pendingAcceptance: "仍有一份已簽署的接受結果等待送出。請重新送出，或先選擇「改用其他邀請」，再掃描新的配對碼。",
+    codeExpired: "這份邀請已失效，請對方在電腦上重新產生。",
+    invalidInvitation: "無法驗證這份邀請。請重新掃描電腦 Breaker 顯示的新 QR Code。",
+    wrongRelay: "這份邀請屬於其他 Breaker relay，已安全阻擋。",
     verifiedName: "已驗證姓名",
     contacts: "已驗證的人",
     notifications: "通知",
@@ -234,16 +255,18 @@ let locale: CompanionLocale = browserLocale();
 let inbox: VerifiedInboxItem[] | null = null;
 let inboxLoadFailed = false;
 let hiddenInvalidItems = 0;
-let pairingToken = "";
-let pairingQrUrl = "";
-let pairingCandidate: Awaited<ReturnType<typeof verifyPairingToken>> | null = null;
+let pairingInvitationToken = "";
+let pairingInvitation: Awaited<ReturnType<typeof verifyPairingInvitation>> | null = null;
+let pairingAcceptanceToken = "";
+let pairingCodeDraft = "";
+let pairingBusy = false;
+let pairingComplete = false;
 let decisionDraft: DecisionDraft | null = null;
 let busyRequestId = "";
 let notice = "";
 let errorCode = "";
 let resetReview = false;
 let resetBusy = false;
-let contactCodeDraft = "";
 let deferredFocusKey = "";
 
 const main = requiredElement("main");
@@ -403,7 +426,6 @@ function navigate(target: Route): void {
   window.scrollTo({ top: 0, behavior: "auto" });
   render("main");
   if (target === "inbox" && inbox === null) void refreshInbox();
-  if (target === "pairing" && !pairingToken) void refreshPairingCode();
 }
 
 function renderOnboarding(): void {
@@ -444,7 +466,8 @@ async function createDevice(displayName: string, submit: HTMLButtonElement): Pro
     await saveIdentity(identity);
     route = "pairing";
     render("main");
-    await refreshPairingCode();
+    await loadPairingFromLocation();
+    render(pairingInvitation ? "#pairing-review" : "#pairing-code");
   } catch (error) {
     console.error("device creation failed", error);
     errorCode = "unsupported";
@@ -639,134 +662,275 @@ function renderPairing(): void {
   const body = h("div", { class: "stack" });
   appendMessages(body);
   if (!navigator.onLine) body.append(h("div", { class: "notice", role: "status", text: text("offline") }));
-  const own = h("section", { id: "pairing-panel", class: "panel pairing-panel", tabindex: "-1" },
+  const panel = h("section", { id: "pairing-panel", class: "panel pairing-panel", tabindex: "-1", "aria-busy": pairingBusy ? "true" : "false" },
     h("h2", { text: text("pairingTitle") }),
     h("p", { class: "lead", text: text("pairingBody") }),
   );
-  if (!pairingToken) own.append(skeleton(text("creatingCode")));
-  else {
-    const qr = pairingQrUrl
-      ? h("img", { class: "pairing-qr", src: pairingQrUrl, alt: "" })
-      : h("div", { class: "pairing-qr pairing-qr-fallback", role: "status", text: text("qrUnavailable") });
-    own.append(
-      h("div", { class: "pairing-grid" }, qr, h("div", { class: "stack-tight" },
-        h("span", { class: "label", text: text("fingerprint") }),
-        h("strong", { class: "fingerprint", text: identity ? "…" : "" }),
-        h("code", { class: "pairing-code", text: pairingToken }),
-        h("div", { class: "action-row" },
-          button(text("copyCode"), copyPairingCode, "secondary", false, "copy-pairing-code"),
-          ...(canShare() ? [button(text("shareCode"), sharePairingCode, "quiet", false, "share-pairing-code")] : []),
-        ),
-        button(text("newCode"), () => refreshPairingCode(true), "quiet", false, "new-pairing-code"),
-      )),
-    );
-    void fillFingerprint(own);
-  }
-  const importPanel = contactImportPanel();
-  const contacts = contactsPanel();
-  body.append(own, importPanel, contacts);
+  if (pairingComplete) panel.append(pairingCompleteView());
+  else if (pairingInvitation) panel.append(pairingReview());
+  else panel.append(pairingEntry());
+  body.append(panel, contactsPanel());
   main.replaceChildren(pageHeader(text("pairing")), body);
 }
 
-async function fillFingerprint(container: HTMLElement): Promise<void> {
-  if (!identity) return;
-  const element = container.querySelector(".fingerprint");
-  if (element) element.textContent = await pairingFingerprint(identity.publicKeyText);
-}
-
-async function refreshPairingCode(focusPanel = false): Promise<void> {
-  if (!identity) return;
-  clearMessages();
-  pairingToken = "";
-  if (pairingQrUrl) URL.revokeObjectURL(pairingQrUrl);
-  pairingQrUrl = "";
-  render(focusPanel ? "#pairing-panel" : undefined);
-  try {
-    const now = Math.floor(Date.now() / 1000);
-    pairingToken = await createPairingToken(identity.publicKeyText, identity.privateKey, identity.displayName, now);
-    if (!navigator.onLine) {
-      render(focusPanel ? "#pairing-panel" : undefined);
-      return;
-    }
-    const response = await jsonFetch("/api/companion/pairing-qr", "POST", { token: pairingToken });
-    if (!response.ok) throw new Error("qr failed");
-    pairingQrUrl = URL.createObjectURL(await response.blob());
-  } catch {
-    errorCode = "networkError";
-  }
-  render(focusPanel ? "#pairing-panel" : undefined);
-}
-
-function contactImportPanel(): HTMLElement {
-  const panel = h("section", { id: "contact-import-panel", class: "panel", tabindex: "-1" }, h("h2", { text: text("importContact") }), h("p", { text: text("importBody") }));
-  if (pairingCandidate) {
-    const candidate = pairingCandidate.payload;
-    const details = h("div", { id: "pairing-candidate", class: "candidate", tabindex: "-1" },
-      h("span", { class: "label", text: text("verifiedName") }),
-      h("strong", { text: candidate.display_name }),
-      h("span", { class: "fingerprint", text: "…" }),
-      h("div", { class: "action-row" },
-        button(text("back"), () => { pairingCandidate = null; render("#contact-code"); }, "quiet", false, "contact-back"),
-        button(text("confirmContact"), confirmContact, "primary", false, "contact-confirm"),
-      ),
-    );
-    panel.append(details);
-    void pairingFingerprint(candidate.public_key).then((value) => { const target = details.querySelector(".fingerprint"); if (target) target.textContent = value; });
-    return panel;
-  }
-  const textarea = h("textarea", { id: "contact-code", required: true, spellcheck: "false", autocomplete: "off" });
-  textarea.value = contactCodeDraft;
-  const inspectButton = h("button", { class: "button primary", type: "submit", text: text("inspectCode") });
-  inspectButton.dataset.focusKey = "contact-inspect";
-  const form = h("form", { class: "stack-tight" }, field(text("pairingCode"), textarea), h("div", { class: "action-row" }, inspectButton));
+function pairingEntry(): HTMLElement {
+  const code = h("input", {
+    id: "pairing-code",
+    inputmode: "text",
+    autocomplete: "one-time-code",
+    autocapitalize: "characters",
+    spellcheck: "false",
+    maxlength: 17,
+    placeholder: text("shortCodeHint"),
+    required: true,
+  });
+  code.value = pairingCodeDraft;
+  code.addEventListener("input", () => {
+    code.value = formatPairingCodeInput(code.value);
+    pairingCodeDraft = code.value;
+  });
+  const form = h("form", { class: "stack-tight pairing-code-form" },
+    field(text("shortCode"), code),
+    h("div", { class: "action-row" }, h("button", {
+      class: "button primary",
+      type: "submit",
+      text: pairingBusy ? text("resolvingCode") : text("continuePairing"),
+      disabled: pairingBusy || !navigator.onLine,
+    })),
+  );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    contactCodeDraft = textarea.value;
-    void inspectContactCode(textarea.value.trim());
+    void resolvePairingCode(code.value);
   });
-  panel.append(form);
-  return panel;
+  return h("div", { class: "pairing-entry" },
+    h("div", { class: "pairing-step" },
+      h("span", { class: "pairing-step-number", text: "1", "aria-hidden": "true" }),
+      h("div", {}, h("h3", { text: text("cameraStep") }), h("p", { text: text("cameraBody") })),
+    ),
+    h("div", { class: "pairing-divider", "aria-hidden": "true" }, h("span", { text: locale === "zh-TW" ? "或" : "or" })),
+    form,
+  );
 }
 
-async function inspectContactCode(token: string): Promise<void> {
+function pairingReview(): HTMLElement {
+  const invitation = pairingInvitation!.payload;
+  const review = h("div", { id: "pairing-review", class: "candidate", tabindex: "-1" },
+    h("span", { class: "label", text: text("invitationReview") }),
+    h("strong", { class: "candidate-name", dir: "auto", text: invitation.requester_display_name }),
+    h("dl", { class: "facts" },
+      fact(text("fingerprint"), "…"),
+      fact(text("invitationExpires"), remaining(invitation.expires_at)),
+    ),
+    pairingBusy ? h("p", { role: "status", text: text("accepting") }) : null,
+    h("div", { class: "action-row" },
+      button(text("differentInvitation"), clearPairingInvitation, "quiet", pairingBusy, "pairing-different"),
+      button(
+        pairingAcceptanceToken ? text("retryAcceptance") : text("acceptPartner"),
+        acceptPairing,
+        "primary",
+        pairingBusy || !navigator.onLine,
+        "pairing-accept",
+      ),
+    ),
+  );
+  void pairingFingerprint(invitation.requester).then((value) => {
+    const fingerprint = review.querySelector("dd");
+    if (fingerprint) fingerprint.textContent = value;
+  });
+  return review;
+}
+
+function pairingCompleteView(): HTMLElement {
+  const mark = h("span", { class: "pairing-complete-mark", "aria-hidden": "true" });
+  mark.append(svgIcon("M5 12l4 4L19 6"));
+  const details = h("div", { class: "stack-tight" },
+    h("h3", { text: text("pairingComplete") }),
+    h("p", { text: text("pairingCompleteBody") }),
+    h("p", { class: "muted small", text: text("compareFingerprint") }),
+    h("output", { class: "fingerprint", text: "…" }),
+  );
+  if (identity) void pairingFingerprint(identity.publicKeyText).then((value) => {
+    const fingerprint = details.querySelector("output");
+    if (fingerprint) fingerprint.textContent = value;
+  });
+  return h("div", { id: "pairing-complete", class: "pairing-complete", tabindex: "-1" },
+    mark,
+    details,
+    button(text("differentInvitation"), clearPairingInvitation, "quiet", false, "pairing-another"),
+  );
+}
+
+async function loadPairingFromLocation(): Promise<void> {
+  const token = pairingTokenFromHash();
+  if (!token) return;
+  await inspectPairingInvitation(token);
+}
+
+async function resolvePairingCode(code: string): Promise<void> {
+  if (pairingBusy) return;
   clearMessages();
+  pairingCodeDraft = formatPairingCodeInput(code);
+  pairingBusy = true;
+  render("#pairing-panel");
   try {
-    const decoded = await verifyPairingToken(token);
+    const normalizedCode = normalizePairingCode(pairingCodeDraft);
+    const response = await jsonFetch("/api/pairing/invitations/resolve", "POST", { code: normalizedCode });
+    if (response.status === 404 || response.status === 410) throw new Error("codeExpired");
+    if (!response.ok) throw new Error(`relay_${response.status}`);
+    const body = await response.json() as { token?: unknown };
+    if (typeof body.token !== "string") throw new Error("invalidInvitation");
+    await inspectPairingInvitation(body.token);
+  } catch (error) {
+    errorCode = pairingErrorCode(error);
+  } finally {
+    pairingBusy = false;
+    render(pairingInvitation ? "#pairing-review" : "#action-error");
+  }
+}
+
+async function inspectPairingInvitation(token: string): Promise<void> {
+  clearMessages();
+  if (pairingAcceptanceToken && token !== pairingInvitationToken) {
+    errorCode = "pendingAcceptance";
+    history.replaceState(null, "", "#pairing");
+    return;
+  }
+  try {
+    const decoded = await verifyPairingInvitation(token);
     const now = Math.floor(Date.now() / 1000);
     if (now < decoded.payload.issued_at || now >= decoded.payload.expires_at) throw new Error("codeExpired");
-    pairingCandidate = decoded;
+    if (decoded.payload.relay_origin !== location.origin) throw new Error("wrongRelay");
+    pairingInvitationToken = token;
+    pairingInvitation = decoded;
+    pairingComplete = false;
+    route = "pairing";
+    history.replaceState(null, "", "#pairing");
   } catch (error) {
-    errorCode = error instanceof Error && error.message === "codeExpired" ? "codeExpired" : "genericError";
+    errorCode = pairingErrorCode(error);
+    pairingInvitationToken = "";
+    pairingInvitation = null;
   }
-  render(pairingCandidate ? "#pairing-candidate" : "#action-error");
 }
 
-async function confirmContact(): Promise<void> {
-  if (!identity || !pairingCandidate) return;
-  const candidate = pairingCandidate.payload;
+async function acceptPairing(): Promise<void> {
+  if (!identity || !pairingInvitation || pairingBusy) return;
+  pairingBusy = true;
+  clearMessages();
+  announce(text("accepting"));
+  render("#pairing-review");
   try {
+    if (!pairingAcceptanceToken) {
+      const acceptanceToken = await createPairingAcceptance(
+        pairingInvitation.payload,
+        identity.publicKeyText,
+        identity.privateKey,
+        identity.displayName,
+        Math.floor(Date.now() / 1000),
+      );
+      await savePendingPairing({
+        invitationToken: pairingInvitationToken,
+        acceptanceToken,
+      });
+      pairingAcceptanceToken = acceptanceToken;
+    }
+    const response = await jsonFetch(
+      `/api/pairing/invitations/${encodeURIComponent(pairingInvitation.payload.pairing_id)}/accept`,
+      "POST",
+      { token: pairingAcceptanceToken },
+    );
+    if (response.status === 409) throw new Error("invalidInvitation");
+    if (response.status === 404 || response.status === 410) throw new Error("codeExpired");
+    if (!response.ok) throw new Error(`relay_${response.status}`);
+    const requester = pairingInvitation.payload.requester;
     const updatedIdentity: DeviceIdentity = {
       ...identity,
       paired: true,
       contacts: {
         ...identity.contacts,
-        [candidate.public_key]: {
-          displayName: candidate.display_name,
-          fingerprint: await pairingFingerprint(candidate.public_key),
+        [requester]: {
+          displayName: pairingInvitation.payload.requester_display_name,
+          fingerprint: await pairingFingerprint(requester),
         },
       },
     };
     await saveIdentity(updatedIdentity);
+    await deletePendingPairing();
     identity = updatedIdentity;
-    pairingCandidate = null;
-    contactCodeDraft = "";
-    notice = text("contactConfirmed");
-    announce(notice);
-    render("#action-notice");
+    pairingAcceptanceToken = "";
+    pairingComplete = true;
+    announce(text("pairingComplete"));
+  } catch (error) {
+    errorCode = pairingErrorCode(error);
+    announce(text((errorCode in COPY.en ? errorCode : "networkError") as keyof (typeof COPY)["en"]));
+  } finally {
+    pairingBusy = false;
+    render(pairingComplete ? "#pairing-complete" : errorCode ? "#action-error" : "#pairing-review");
+  }
+}
+
+async function restorePendingPairing(): Promise<void> {
+  const pending = await loadPendingPairing();
+  if (!pending) return;
+  try {
+    const invitation = await verifyPairingInvitation(pending.invitationToken);
+    const acceptance = await verifyPairingAcceptance(pending.acceptanceToken);
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      invitation.payload.relay_origin !== location.origin ||
+      invitation.payload.expires_at <= now ||
+      acceptance.payload.pairing_id !== invitation.payload.pairing_id ||
+      acceptance.payload.requester !== invitation.payload.requester ||
+      acceptance.payload.partner !== identity?.publicKeyText ||
+      acceptance.payload.expires_at !== invitation.payload.expires_at
+    ) {
+      throw new Error("invalid pending pairing");
+    }
+    pairingInvitationToken = pending.invitationToken;
+    pairingInvitation = invitation;
+    pairingAcceptanceToken = pending.acceptanceToken;
+    route = "pairing";
+  } catch {
+    await deletePendingPairing();
+    pairingInvitationToken = "";
+    pairingInvitation = null;
+    pairingAcceptanceToken = "";
+  }
+}
+
+async function clearPairingInvitation(): Promise<void> {
+  try {
+    await deletePendingPairing();
+    pairingInvitationToken = "";
+    pairingInvitation = null;
+    pairingAcceptanceToken = "";
+    pairingCodeDraft = "";
+    pairingComplete = false;
+    clearMessages();
+    history.replaceState(null, "", "#pairing");
+    render("#pairing-code");
   } catch {
     errorCode = "genericError";
     render("#action-error");
   }
+}
+
+function pairingTokenFromHash(): string | null {
+  const match = location.hash.match(/^#pair\/(BRPAIR1-[A-Za-z0-9_-]+)$/);
+  return match?.[1] ?? null;
+}
+
+function formatPairingCodeInput(value: string): string {
+  const normalized = value.toUpperCase().replace(/[^0-9A-HJKMNP-TV-Z]/g, "").slice(0, 12);
+  return [normalized.slice(0, 4), normalized.slice(4, 8), normalized.slice(8, 12)].filter(Boolean).join("-");
+}
+
+function pairingErrorCode(error: unknown): string {
+  if (error instanceof Error && (error.message === "codeExpired" || error.message === "wrongRelay" || error.message === "invalidInvitation")) {
+    return error.message;
+  }
+  if (error instanceof TypeError) return "networkError";
+  if (error instanceof Error && /^relay_[5]/.test(error.message)) return "networkError";
+  return "invalidInvitation";
 }
 
 function contactsPanel(): HTMLElement {
@@ -944,7 +1108,11 @@ async function resetDevice(): Promise<void> {
     identity = null;
     inbox = null;
     inboxLoadFailed = false;
-    pairingToken = "";
+    pairingInvitationToken = "";
+    pairingInvitation = null;
+    pairingAcceptanceToken = "";
+    pairingCodeDraft = "";
+    pairingComplete = false;
     resetReview = false;
   } catch {
     errorCode = "resetError";
@@ -1033,10 +1201,6 @@ function base64UrlBytes(value: string): ArrayBuffer {
   return copy.buffer;
 }
 
-function canShare(): boolean {
-  return typeof (navigator as Navigator & { share?: (data?: ShareData) => Promise<void> }).share === "function";
-}
-
 function isIos(): boolean {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
@@ -1079,23 +1243,6 @@ async function updateBadge(count: number): Promise<void> {
   }
 }
 
-async function copyPairingCode(): Promise<void> {
-  clearMessages();
-  try {
-    await navigator.clipboard.writeText(pairingToken);
-    notice = text("copied");
-    announce(notice);
-  } catch {
-    errorCode = "genericError";
-    announce(text("genericError"));
-  }
-  render();
-}
-
-async function sharePairingCode(): Promise<void> {
-  await navigator.share({ title: "Breaker", text: pairingToken });
-}
-
 function announce(message: string): void {
   liveRegion.textContent = "";
   requestAnimationFrame(() => { liveRegion.textContent = message; });
@@ -1128,6 +1275,7 @@ function settingsIcon(): string { return "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 
 
 languageButton.addEventListener("click", async () => {
   locale = locale === "en" ? "zh-TW" : "en";
+  liveRegion.textContent = "";
   if (identity) {
     identity.locale = locale;
     await saveIdentity(identity);
@@ -1136,6 +1284,12 @@ languageButton.addEventListener("click", async () => {
 });
 
 window.addEventListener("hashchange", () => {
+  const token = pairingTokenFromHash();
+  if (token) {
+    route = "pairing";
+    void inspectPairingInvitation(token).then(() => render(pairingInvitation ? "#pairing-review" : "#action-error"));
+    return;
+  }
   const target = location.hash.slice(1);
   if (target === "inbox" || target === "pairing" || target === "settings") navigate(target);
 });
@@ -1148,14 +1302,22 @@ async function start(): Promise<void> {
   }
   identity = await loadIdentity();
   if (identity) {
-    identity.contacts ??= {};
     locale = identity.locale;
+    await restorePendingPairing();
     const hash = location.hash.slice(1);
-    route = hash === "pairing" || hash === "settings" ? hash : "inbox";
+    const scannedInvitation = pairingTokenFromHash();
+    if (scannedInvitation && !pairingInvitation) {
+      route = "pairing";
+      await inspectPairingInvitation(scannedInvitation);
+    } else if (scannedInvitation && scannedInvitation !== pairingInvitationToken) {
+      errorCode = "pendingAcceptance";
+      history.replaceState(null, "", "#pairing");
+    } else if (!pairingInvitation) {
+      route = hash === "pairing" || hash === "settings" ? hash : "inbox";
+    }
   }
   render("main");
   if (identity && route === "inbox") await refreshInbox();
-  if (identity && route === "pairing") await refreshPairingCode();
 }
 
 main.replaceChildren(skeleton());
