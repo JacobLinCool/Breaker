@@ -11,6 +11,18 @@ const content = await readFile(source, "utf8");
 const occurrences = content.split(placeholder).length - 1;
 if (occurrences !== 2) throw new Error(`expected two D1 placeholders, found ${occurrences}`);
 
+const pathReplacements = new Map([
+  ['"main": "src/index.ts"', '"main": "../src/index.ts"'],
+  ['"directory": "./dist"', '"directory": "../dist"'],
+  ['"migrations_dir": "migrations"', '"migrations_dir": "../migrations"'],
+]);
+let deployContent = content.replaceAll(placeholder, databaseId);
+for (const [from, to] of pathReplacements) {
+  const pathOccurrences = deployContent.split(from).length - 1;
+  if (pathOccurrences !== 1) throw new Error(`expected one deployment path ${from}, found ${pathOccurrences}`);
+  deployContent = deployContent.replace(from, to);
+}
+
 const outputDirectory = new URL("../.wrangler/", import.meta.url);
 await mkdir(outputDirectory, { recursive: true });
-await writeFile(new URL("deploy.jsonc", outputDirectory), content.replaceAll(placeholder, databaseId), { mode: 0o600 });
+await writeFile(new URL("deploy.jsonc", outputDirectory), deployContent, { mode: 0o600 });

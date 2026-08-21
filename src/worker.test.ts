@@ -123,3 +123,11 @@ test("grant and denial decisions use atomic, mutually exclusive relay writes", (
   assert.match(migration, /DELETE FROM relay_grants/);
   assert.match(migration, /status <> 'denied'/);
 });
+
+test("generated production config resolves paths from its ignored directory", () => {
+  const generator = readFileSync(new URL("../scripts/write-deploy-config.mjs", import.meta.url), "utf8");
+  assert.match(generator, /'"main": "\.\.\/src\/index\.ts"'/);
+  assert.match(generator, /'"directory": "\.\.\/dist"'/);
+  assert.match(generator, /'"migrations_dir": "\.\.\/migrations"'/);
+  assert.match(generator, /pathOccurrences !== 1/);
+});
